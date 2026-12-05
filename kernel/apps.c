@@ -402,6 +402,7 @@ void about_open(void)
 /* ================================================================== */
 void shutdown_screen(void)
 {
+    sound_farewell();
     cli();
     int W = fb_width(), H = fb_height();
     fb_fill(0, 0, W, H, 0x000000);

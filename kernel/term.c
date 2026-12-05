@@ -120,6 +120,10 @@ void term_clear(term_t *t)
 static void on_key(window_t *w, int k)
 {
     term_t *t = w->app;
+    if (t->job) {                      /* a command is still running: only Ctrl+C */
+        if (k == 3) t->job(t, true);
+        return;
+    }
     if (t->fg_pid)
         proc_stdin_key(t, k);          /* a program is reading the keyboard */
     else if (t->has_shell)
@@ -129,6 +133,7 @@ static void on_key(window_t *w, int k)
 static void on_tick(window_t *w, uint32_t now)
 {
     term_t *t = w->app;
+    if (t->job) t->job(t, false);
     if (!wm_is_focused(w)) {
         if (t->cur_vis) {
             draw_cursor(t, false);
@@ -143,9 +148,33 @@ static void on_tick(window_t *w, uint32_t now)
     }
 }
 
+/* keep what's on screen: copy the old text, keeping the cursor's line visible */
+static void on_resize(window_t *w, surface_t *old)
+{
+    term_t *t = w->app;
+    int cols = (w->client.w - 4) / 8, rows = (w->client.h - 4) / 16;
+    if (cols < 10) cols = 10;
+    if (rows < 3) rows = 3;
+    surface_t oldtext = gfx_sub(old, 2, 2, t->cols * 8, t->rows * 16);
+    int skip = t->cy + 1 > rows ? t->cy + 1 - rows : 0;
+    gfx_bevel(&w->client, 0, 0, w->client.w, w->client.h, false);
+    t->text = gfx_sub(&w->client, 2, 2, cols * 8, rows * 16);
+    gfx_fill(&t->text, 0, 0, cols * 8, rows * 16, t->bg);
+    int cw = (cols < t->cols ? cols : t->cols) * 8;
+    int ch = ((rows < t->rows - skip) ? rows : t->rows - skip) * 16;
+    gfx_blit(&t->text, 0, 0, &oldtext, 0, skip * 16, cw, ch);
+    t->cy -= skip;
+    t->cols = cols;
+    t->rows = rows;
+    if (t->cx >= cols) t->cx = cols - 1;
+    t->cur_vis = false;
+    wm_invalidate_client(w, 0, 0, w->client.w, w->client.h);
+}
+
 static void on_close(window_t *w)
 {
     term_t *t = w->app;
+    if (t->job) t->job(t, true);
     proc_term_closed(t);
     if (g_term_out == t)
         g_term_out = NULL;
@@ -185,6 +214,8 @@ term_t *term_open(bool start_shell)
     w->on_key = on_key;
     w->on_tick = on_tick;
     w->on_close = on_close;
+    w->on_resize = on_resize;
+    wm_set_resizable(w, 20 * 8 + 4, 4 * 16 + 4);
     wm_invalidate_client(w, 0, 0, w->client.w, w->client.h);
     g_term_out = t;
     if (start_shell)

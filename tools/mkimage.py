@@ -16,6 +16,10 @@ import subprocess
 import sys
 import tempfile
 
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import music  # noqa: E402
+import webpages  # noqa: E402
+
 KERNEL_LBA = 64
 PART_LBA = 2048
 PART_MB = 48
@@ -29,7 +33,10 @@ Things to try:
   - Double-click "Files" on the desktop to browse the disk.
   - Open this file in Notepad, change it, and press Save.
   - Draw something in Sketch and save it to the Pictures folder.
-  - In a terminal: ls, cd Documents, cat notes.txt, mkdir, cp, mv, rm.
+  - Play Solitaire, or open Settings and change the wallpaper.
+  - Play a tune from the Music folder in the Media Player.
+  - Open Web. On a PC with an Ethernet cable, try frogfind.com.
+  - In a terminal: ls, cd Documents, cat notes.txt, net, ping, wget.
 
 Have fun!
 """
@@ -40,6 +47,8 @@ NOTES = """Kestrel notes
 Milestone 1: bootloader, kernel, memory, keyboard, shell
 Milestone 2: mouse, windows, taskbar, Sketch
 Milestone 3: disk drivers, FAT32, Files, Notepad
+Milestone 4: multitasking, programs in user mode
+Milestone 5: resizable windows, Settings, Calculator, Solitaire, sound, networking, Web
 """
 
 
@@ -58,6 +67,8 @@ Double-click one here, or type its name in a terminal:
   clock            an analog clock
   life             Conway's Game of Life (click cells, space, R, C)
   oops             crashes on purpose: only it is stopped
+  calc             a calculator (also on the desktop)
+  solitaire        Klondike solitaire (also on the desktop)
 
 In a terminal, add & to run in the background, use "ps" to list running
 programs and "kill <pid>" to stop one. The C source of each program is in
@@ -113,10 +124,15 @@ def make_partition(path, extras):
             with open(src, "wb") as f:
                 f.write(data)
             subprocess.run(["mcopy", "-i", path, src, dest], check=True, env=env)
-        subprocess.run(["mmd", "-i", path, "::/Documents", "::/Pictures"], check=True, env=env)
+        subprocess.run(["mmd", "-i", path, "::/Documents", "::/Pictures", "::/Music", "::/System"], check=True, env=env)
         put("Welcome to Kestrel.txt", WELCOME.replace("\n", "\r\n").encode(), "::/")
         put("notes.txt", NOTES.replace("\n", "\r\n").encode(), "::/Documents/")
         put("Kestrel at dusk.bmp", sample_picture(), "::/Pictures/")
+        for name, data in music.all_sounds().items():
+            put(name, data, "::/Music/")
+        subprocess.run(["mmd", "-i", path, "::/System/Web"], check=True, env=env)
+        for name, html in webpages.PAGES.items():
+            put(name, html.replace("\n", "\r\n").encode(), "::/System/Web/")
         progs = [f for f in extras if f.endswith(".elf")]
         sources = [f for f in extras if not f.endswith(".elf")]
         if progs:

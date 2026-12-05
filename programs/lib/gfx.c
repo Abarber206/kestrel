@@ -111,6 +111,17 @@ void cv_text(canvas_t *c, int x, int y, const char *s, uint32_t color)
     }
 }
 
+void cv_text_big(canvas_t *c, int x, int y, const char *s, uint32_t color, int scale)
+{
+    if (!font_loaded) { syscall1(SYS_FONT, font); font_loaded = true; }
+    for (; *s; s++, x += 8 * scale) {
+        const uint8_t *g = font + (unsigned char)*s * 16;
+        for (int row = 0; row < 16; row++)
+            for (int col = 0; col < 8; col++)
+                if (g[row] & (0x80 >> col)) cv_fill(c, x + col * scale, y + row * scale, scale, scale, color);
+    }
+}
+
 void cv_text_center(canvas_t *c, int y, const char *s, uint32_t color)
 {
     cv_text(c, (c->w - (int)strlen(s) * 8) / 2, y, s, color);
@@ -136,3 +147,74 @@ int isin(int deg)
 }
 
 int icos(int deg) { return isin(deg + 90); }
+
+int win_resizable(int win, int min_w, int min_h) { return syscall3(SYS_WIN_RESIZABLE, win, min_w, min_h); }
+
+void win_size(int win, int *w, int *h)
+{
+    int r = syscall1(SYS_WIN_SIZE, win);
+    if (r < 0) r = 0;
+    *w = (r >> 16) & 0xFFFF;
+    *h = r & 0xFFFF;
+}
+
+void canvas_free(canvas_t *c)
+{
+    if (c) {
+        free(c->px);
+        free(c);
+    }
+}
+
+canvas_t *canvas_resize(canvas_t *c, int w, int h)
+{
+    canvas_t *n = canvas_new(w, h);
+    if (!n) return c;
+    canvas_free(c);
+    return n;
+}
+
+void cv_blit(canvas_t *dst, int dx, int dy, const canvas_t *src, int sx, int sy, int w, int h)
+{
+    if (dx < 0) { w += dx; sx -= dx; dx = 0; }
+    if (dy < 0) { h += dy; sy -= dy; dy = 0; }
+    if (sx < 0) { w += sx; dx -= sx; sx = 0; }
+    if (sy < 0) { h += sy; dy -= sy; sy = 0; }
+    if (dx + w > dst->w) w = dst->w - dx;
+    if (dy + h > dst->h) h = dst->h - dy;
+    if (sx + w > src->w) w = src->w - sx;
+    if (sy + h > src->h) h = src->h - sy;
+    if (w <= 0 || h <= 0) return;
+    for (int y = 0; y < h; y++)
+        memcpy(dst->px + (dy + y) * dst->w + dx, src->px + (sy + y) * src->w + sx, (size_t)w * 4);
+}
+
+void cv_bevel(canvas_t *c, int x, int y, int w, int h, bool raised)
+{
+    uint32_t tl = raised ? 0xFFFFFF : 0x86837E, br = raised ? 0x2A2826 : 0xFFFFFF;
+    uint32_t tl2 = raised ? 0xE4E2DE : 0x2A2826, br2 = raised ? 0x86837E : 0xE4E2DE;
+    cv_fill(c, x, y, w, 1, tl);
+    cv_fill(c, x, y, 1, h, tl);
+    cv_fill(c, x, y + h - 1, w, 1, br);
+    cv_fill(c, x + w - 1, y, 1, h, br);
+    cv_fill(c, x + 1, y + 1, w - 2, 1, tl2);
+    cv_fill(c, x + 1, y + 1, 1, h - 2, tl2);
+    cv_fill(c, x + 1, y + h - 2, w - 2, 1, br2);
+    cv_fill(c, x + w - 2, y + 1, 1, h - 2, br2);
+}
+
+void cv_button(canvas_t *c, int x, int y, int w, int h, const char *label, uint32_t text, bool pressed)
+{
+    cv_fill(c, x, y, w, h, 0xC6C3BE);
+    cv_bevel(c, x, y, w, h, !pressed);
+    int tw = (int)strlen(label) * 8, o = pressed ? 1 : 0;
+    cv_text(c, x + (w - tw) / 2 + o, y + (h - 16) / 2 + o, label, text);
+}
+
+void play_note(int freq, int ms, int wave, int volume, int delay_ms)
+{
+    syscall5(SYS_SOUND, 0, (uint32_t)freq, (uint32_t)ms, (uint32_t)(wave | volume << 8), (uint32_t)delay_ms);
+}
+void system_sound(int which) { syscall2(SYS_SOUND, 1, which); }
+void stop_sounds(void) { syscall1(SYS_SOUND, 2); }
+int play_file(const char *path) { return syscall1(SYS_PLAYFILE, path); }

@@ -162,8 +162,71 @@ static void cmd_beep(int argc, char **argv)
     int ms = argc > 2 ? atoi(argv[2]) : 200;
     if (freq < 20 || freq > 20000) freq = 880;
     if (ms < 10 || ms > 5000) ms = 200;
-    speaker_beep((uint32_t)freq, (uint32_t)ms);
+    sound_note(freq, ms, WAVE_SQUARE, 60, 0);
 }
+
+static void cmd_sound(int argc, char **argv)
+{
+    if (argc > 1 && !strcmp(argv[1], "test")) {
+        sound_event(SND_TEST);
+        return;
+    }
+    if (argc > 2 && !strcmp(argv[1], "volume")) {
+        int v = atoi(argv[2]);
+        if (v < 0) v = 0;
+        if (v > 100) v = 100;
+        g_set.volume = v;
+        settings_save();
+    }
+    kprintf("Sound device: %s\n", sound_device());
+    kprintf("Volume: %d%%, system sounds %s\n", g_set.volume, g_set.sounds ? "on" : "off");
+    kprintf("Try: sound test, sound volume 50, play <file.wav>, beep 440 300\n");
+}
+
+static void cmd_play(int argc, char **argv)
+{
+    if (argc < 2) {
+        media_open(NULL);
+        return;
+    }
+    if (!strcmp(argv[1], "stop")) {
+        sound_stop_all();
+        return;
+    }
+    char p[256];
+    fs_join(g_term_out ? g_term_out->cwd : "/", argv[1], p);
+    void *data;
+    uint32_t size;
+    int r = fs_read(p, &data, &size);
+    if (r) {
+        kprintf("play: %s: %s\n", argv[1], fs_strerror(r));
+        return;
+    }
+    const char *why;
+    if (sound_play_wav(data, size, &why) < 0)
+        kprintf("play: %s: %s\n", argv[1], why);
+    else
+        kprintf("Playing %s (stop with: play stop)\n", argv[1]);
+    kfree(data);
+}
+
+static void cmd_pci(int argc, char **argv)
+{
+    kprintf("%d PCI devices:\n", pci_count());
+    for (int i = 0; i < pci_count(); i++) {
+        struct pci_dev *d = pci_get(i);
+        kprintf("  %02x:%02x.%d  %04x:%04x  %s\n", d->bus, d->dev, d->fn, d->vendor, d->device,
+                pci_class_name(d->cls, d->subcls));
+    }
+}
+
+static void cmd_settings(int argc, char **argv) { settings_open(); }
+void cmd_net(int argc, char **argv);
+void cmd_ping(int argc, char **argv);
+void cmd_wget(int argc, char **argv);
+void cmd_host(int argc, char **argv);
+static void cmd_web(int argc, char **argv) { web_open(argc > 1 ? argv[1] : NULL); }
+static void cmd_media(int argc, char **argv) { media_open(argc > 1 ? argv[1] : NULL); }
 
 static void cmd_color(int argc, char **argv)
 {
@@ -342,7 +405,7 @@ static void cmd_reboot(int argc, char **argv)
 {
     kprintf("Restarting...\n");
     wm_present();
-    sleep_ms(400);
+    sound_farewell();
     reboot();
 }
 
@@ -366,6 +429,17 @@ static const struct command commands[] = {
     { "date",     "today's date and time",                   cmd_date },
     { "uptime",   "time since boot",                         cmd_uptime },
     { "beep",     "play a tone: beep [hz] [ms]",             cmd_beep },
+    { "sound",    "sound card and volume: sound test",       cmd_sound },
+    { "play",     "play a WAV file: play song.wav",          cmd_play },
+    { "media",    "open the Media Player",                   cmd_media },
+    { "pci",      "list the devices on the PCI bus",         cmd_pci },
+    { "net",      "network card and address (also: ipconfig)", cmd_net },
+    { "ipconfig", NULL,                                      cmd_net },
+    { "ping",     "check a computer answers: ping example.com", cmd_ping },
+    { "host",     "look up a name's address: host example.com", cmd_host },
+    { "wget",     "download a file: wget http://site/file",   cmd_wget },
+    { "web",      "open Kestrel Web: web [address]",          cmd_web },
+    { "settings", "open Settings",                           cmd_settings },
     { "color",    "change the text color",                   cmd_color },
     { "chars",    "show every character in the font",        cmd_chars },
     { "history",  "commands you've typed (Up/Down recall)",  cmd_history },
@@ -482,7 +556,7 @@ void shell_key(term_t *t, int k)
         t->hpos = hist_count;
         g_term_out = t;
         execute(copy);
-        if (!t->win->closing && !t->fg_pid)
+        if (!t->win->closing && !t->fg_pid && !t->job)
             shell_prompt(t);
     } else if (k == '\b') {
         if (t->len > 0) {

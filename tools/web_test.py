@@ -79,43 +79,61 @@ def tap(page, x, y):
     page.touchscreen.tap(*to_page(page, x, y))
 
 
+def cmd(page, text, wait=1.0):
+    page.fill("#line", text)
+    page.click("button[type=submit]")
+    time.sleep(wait)
+
+
+def shot(page, name):
+    page.screenshot(path=f"{OUT}/{name}.png", clip={"x": 0, "y": 0, "width": 390, "height": 420})
+
+
 def main():
     os.makedirs(OUT, exist_ok=True)
     httpd = socketserver.TCPServer(("127.0.0.1", 0), partial(Quiet, directory=ROOT))
-    url = f"http://127.0.0.1:{httpd.server_address[1]}/index.html"
+    port = httpd.server_address[1]
+    # "localhost" so that v86's fetch network can reach this server as http://PORT.external/
+    # (it only forwards port 80, and maps PORT.external to localhost:PORT)
+    url = f"http://localhost:{port}/index.html"
     threading.Thread(target=httpd.serve_forever, daemon=True).start()
+    scenario = os.environ.get("SCENARIO", "net")
 
     with sync_playwright() as p:
-        browser = p.chromium.launch(executable_path="/usr/bin/google-chrome", args=["--no-sandbox"])
-
-        # ---- phone with a touchscreen: run programs ----
+        browser = p.chromium.launch(executable_path="/usr/bin/google-chrome", args=["--no-sandbox", "--autoplay-policy=no-user-gesture-required"])
         errors = []
         ctx = browser.new_context(viewport={"width": 390, "height": 844}, device_scale_factor=2,
                                   has_touch=True, is_mobile=True)
         page = ctx.new_page()
+        page.on("console", lambda m: m.type in ("warning", "error") and print("console:", m.text[:200]))
         boot(page, url, errors)
-        for cmd in ["primes 20000000 &", "clock &"]:
-            page.fill("#line", cmd)
-            page.click("button[type=submit]")
-            time.sleep(1.2)
-        tap(page, 690, 400)                                            # back to the terminal
-        time.sleep(0.4)
-        page.fill("#line", "bounce &")
-        page.click("button[type=submit]")
-        time.sleep(1.5)
-        for x, y in [(200, 150), (260, 160), (320, 150)]:              # tap inside Bounce to add balls
-            tap(page, x, y)
-            time.sleep(0.3)
-        time.sleep(1.0)
-        page.screenshot(path=f"{OUT}/phone_programs.png", clip={"x": 0, "y": 0, "width": 390, "height": 420})
-        tap(page, 690, 400)
-        time.sleep(0.4)
-        page.fill("#line", "ps")
-        page.click("button[type=submit]")
-        time.sleep(1.0)
-        page.screenshot(path=f"{OUT}/phone_ps.png", clip={"x": 0, "y": 0, "width": 390, "height": 420})
+        if scenario == "net":
+            time.sleep(3)
+            cmd(page, "net", 1.5)
+            cmd(page, "host example.com", 2.5)
+            cmd(page, "ping 192.168.86.1 2", 3.5)
+            shot(page, "phone_net")
+            cmd(page, f"wget http://{port}.external/web/files/notes.txt", 4)
+            cmd(page, "cat notes.txt", 1.5)
+            shot(page, "phone_wget")
+            cmd(page, f"web http://{port}.external/web/", 5)
+            shot(page, "phone_web")
+            # Kestrel Web has the keyboard now: typing goes to its address bar
+            cmd(page, f"{port}.external/web/files/Fanfare.wav", 6)   # not a page: saved to Downloads
+            shot(page, "phone_download")
+        elif scenario == "apps":
+            for x, y in [(43, 318), (43, 318)]:
+                pass
+            page.touchscreen.tap(*to_page(page, 43, 318)); time.sleep(0.12); page.touchscreen.tap(*to_page(page, 43, 318))
+            time.sleep(3)
+            shot(page, "phone_solitaire")
+            cmd(page, "settings", 2)
+            shot(page, "phone_settings")
+            cmd(page, "media /Music/Chimes.wav", 2)
+            shot(page, "phone_media")
+            print("audio:", page.evaluate("window.kestrel.speaker_adapter && window.kestrel.speaker_adapter.audio_context.state"))
         print(f"disk: {SERVED['ranges']} range requests, {SERVED['bytes'] // 1024} KB")
-        print("phone errors:", errors or "none")
+        print("errors:", errors or "none")
         ctx.close()
         browser.close()
     httpd.shutdown()

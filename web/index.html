@@ -33,7 +33,7 @@ header svg{flex:none}
 </style>
 <header>
   <svg width="39" height="21" viewBox="0 0 13 7" shape-rendering="crispEdges" aria-hidden="true"><path fill="#e07a2e" d="M0 0h1v1H0zM12 0h1v1h-1zM1 1h2v1H1zM10 1h2v1h-2zM2 2h3v1H2zM8 2h3v1H8zM3 3h7v1H3zM4 4h5v1H4zM5 5h3v1H5zM6 6h1v1H6z"/></svg>
-  <h1>Kestrel OS 0.4</h1>
+  <h1>Kestrel OS 0.5</h1>
   <div id="status" class="bevel"><b></b><span>Starting the emulator…</span></div>
 </header>
 
@@ -83,7 +83,7 @@ button:focus-visible{outline:2px dotted var(--ink);outline-offset:-6px}
   </div>
 </div>
 <p class="hint" id="savenote">Files you save are kept in this browser between visits.</p>
-<p class="hint">Tap or click to use the mouse: double-tap the desktop icons to open apps, drag title bars to move windows, and open the <b>Kestrel</b> menu at the bottom left. On a computer you can also type straight into a focused window. Open <b>Programs</b> and double-tap one, or in a terminal type <b>bounce &amp;</b>, <b>clock &amp;</b>, <b>life &amp;</b> and <b>primes &amp;</b> to run several at once, then <b>ps</b> to see them. <b>guess</b> is a game, and <b>oops</b> crashes on purpose. There's also <b>Files</b>, <b>Notepad</b> and <b>Sketch</b>. On a USB stick, files are kept on the stick.
+<p class="hint">Tap or click to use the mouse: double-tap the desktop icons to open apps, drag title bars to move windows, drag a window's bottom-right corner to resize it, and open the <b>Kestrel</b> menu at the bottom left. On a computer you can also type straight into a focused window. New in 0.5: <b>Solitaire</b>, <b>Calculator</b>, <b>Settings</b> (wallpaper, colors, clock), the <b>Media Player</b> (try the Music folder; tap the page once to let it make sound), and <b>Web</b>, a browser that uses Kestrel's own network stack. In a terminal try <b>net</b>, <b>ping</b>, <b>wget</b> and <b>sound test</b>, or run programs side by side with <b>bounce &amp;</b>, <b>clock &amp;</b> and <b>life &amp;</b>, then <b>ps</b>. On a USB stick, files are kept on the stick.
 Kestrel runs here inside <a href="https://github.com/copy/v86">v86</a> (BSD-2), an x86 PC emulator in WebAssembly, with <a href="https://www.seabios.org">SeaBIOS</a> (LGPLv3).</p>
 
 </div>
@@ -106,7 +106,18 @@ Kestrel runs here inside <a href="https://github.com/copy/v86">v86</a> (BSD-2), 
     hda: { url: "kestrel.img", async: true, size: @IMG_SIZE@ },
     autostart: false,             // started after saved files are restored
     disable_mouse: true,          // the page feeds the pointer itself (works for touch too)
+    // an NE2000 network card whose traffic goes out through this page's fetch():
+    // Kestrel's own TCP/IP talks to v86's little virtual router (DHCP, DNS, HTTP)
+    net_device: { type: "ne2k", relay_url: "fetch" },
   });
+
+  // browsers only let a page play sound after you touch it; then Kestrel's
+  // Sound Blaster 16 starts playing (and the start-up chime catches up)
+  const unlockAudio = () => {
+    const ac = emulator.speaker_adapter && emulator.speaker_adapter.audio_context;
+    if (ac && ac.state !== "running") ac.resume();
+  };
+  ["pointerdown", "keydown", "touchend"].forEach((t) => document.addEventListener(t, unlockAudio, { capture: true }));
 
   emulator.add_listener("download-progress", (e) => {
     if (e.total) load.textContent = `Downloading ${e.file_name || "files"}… ${Math.round(e.loaded / e.total * 100)}%`;

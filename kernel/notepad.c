@@ -367,6 +367,14 @@ static void on_close(window_t *w)
     kfree(n);
 }
 
+static void on_resize(window_t *w, surface_t *old)
+{
+    (void)old;
+    struct notepad *n = w->app;
+    draw_toolbar(n);
+    refresh(n);
+}
+
 void notepad_open(const char *path)
 {
     int cw = 600, ch = 400;
@@ -387,6 +395,8 @@ void notepad_open(const char *path)
     w->on_mouse = on_mouse;
     w->on_tick = on_tick;
     w->on_close = on_close;
+    w->on_resize = on_resize;
+    wm_set_resizable(w, 330, 160);
     gfx_fill(&w->client, 0, 0, cw, ch, COL_FACE);
     draw_toolbar(n);
     update_title(n);

@@ -50,9 +50,7 @@ static void uw_key(window_t *w, int k)
 
 static void uw_mouse(window_t *w, int x, int y, int what, int buttons)
 {
-    static const int map[] = { EV_MOUSE_DOWN, EV_MOUSE_MOVE, EV_MOUSE_UP, EV_MOUSE_DOWN };
-    if (what == MOUSE_DBL)
-        return;
+    static const int map[] = { EV_MOUSE_DOWN, EV_MOUSE_MOVE, EV_MOUSE_UP, EV_MOUSE_DBL };
     struct uevent ev = { map[what], x, y, 0, buttons, w->id };
     proc_push_event(proc_by_pid((int)(uintptr_t)w->app), &ev);
 }
@@ -65,6 +63,20 @@ static void uw_close(window_t *w)
     for (int i = 0; i < 8; i++)
         if (p->wins[i] == w->id) p->wins[i] = 0;
     struct uevent ev = { EV_CLOSE, 0, 0, 0, 0, w->id };
+    proc_push_event(p, &ev);
+}
+
+/* the program redraws after EV_RESIZE; until then show the old picture */
+static void uw_resize(window_t *w, surface_t *old)
+{
+    gfx_fill(&w->client, 0, 0, w->client.w, w->client.h, 0x000000);
+    int cw = old->w < w->client.w ? old->w : w->client.w;
+    int ch = old->h < w->client.h ? old->h : w->client.h;
+    gfx_blit(&w->client, 0, 0, old, 0, 0, cw, ch);
+    struct proc *p = proc_by_pid((int)(uintptr_t)w->app);
+    if (!p)
+        return;
+    struct uevent ev = { EV_RESIZE, w->client.w, w->client.h, 0, 0, w->id };
     proc_push_event(p, &ev);
 }
 
@@ -310,6 +322,45 @@ void syscall_dispatch(struct regs *r)
     case SYS_YIELD:
         schedule();
         ret = 0;
+        break;
+    case SYS_WIN_RESIZABLE: {
+        window_t *w = my_window(a);
+        if (w) {
+            w->on_resize = uw_resize;
+            wm_set_resizable(w, b < 40 ? 40 : (int)b, c < 20 ? 20 : (int)c);
+            ret = 0;
+        }
+        break;
+    }
+    case SYS_WIN_SIZE: {
+        window_t *w = my_window(a);
+        if (w) ret = w->client.w << 16 | w->client.h;
+        break;
+    }
+    case SYS_SOUND:
+        if (a == 0) sound_note((int)b, (int)c, (int)(d & 0xFF), (int)((d >> 8) & 0xFF), (int)e);
+        else if (a == 1) sound_event((int)b);
+        else if (a == 2) sound_stop_all();
+        ret = 0;
+        break;
+    case SYS_PLAYFILE: {
+        char path[256], abs[256];
+        if (!user_str(a, path, sizeof path)) break;
+        fs_join(current->term ? current->term->cwd : "/", path, abs);
+        void *data;
+        uint32_t size;
+        if (fs_read(abs, &data, &size) != 0) break;
+        const char *why;
+        ret = sound_play_wav(data, size, &why) < 0 ? -1 : 0;
+        kfree(data);
+        break;
+    }
+    case SYS_SETTINGS:              /* a = what: 0 = theme title colours */
+        if (a == 0 && user_ok(b, 8)) {
+            ((uint32_t *)b)[0] = g_col_navy;
+            ((uint32_t *)b)[1] = g_col_sky;
+            ret = 0;
+        }
         break;
     }
     r->eax = (uint32_t)ret;

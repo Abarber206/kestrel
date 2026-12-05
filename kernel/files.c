@@ -59,8 +59,10 @@ static int kind_of(const struct fs_info *e)
     ext[n] = 0;
     if (!strcmp(ext, "bmp")) return 2;
     if (!strcmp(ext, "elf")) return 4;
+    if (!strcmp(ext, "wav")) return 5;
+    if (!strcmp(ext, "htm") || !strcmp(ext, "html")) return 6;
     static const char *text[] = { "txt", "md", "log", "ini", "cfg", "c", "h", "asm", "py", "js",
-                                  "json", "csv", "html", "css", "sh", "bat", "xml", NULL };
+                                  "json", "csv", "css", "sh", "bat", "xml", NULL };
     for (int i = 0; text[i]; i++) if (!strcmp(ext, text[i])) return 1;
     return 3;
 }
@@ -89,6 +91,16 @@ static void small_icon(surface_t *s, int kind, int x, int y)
         gfx_vline(s, x + 1, y + 2, 12, COL_SHADOW);
         gfx_logo(s, x + 2, y + 7, COL_ACCENT, 1);
         return;
+    }
+    if (kind == 5) {                                   /* sound: a note */
+        gfx_fill(s, x + 8, y + 3, 2, 8, COL_DARK);
+        gfx_fill(s, x + 8, y + 3, 4, 2, COL_DARK);
+        gfx_fill(s, x + 5, y + 9, 4, 3, COL_DARK);
+    }
+    if (kind == 6) {                                   /* web page: a globe */
+        gfx_disc(s, x + 8, y + 8, 4, 0x3E86D8);
+        gfx_pixel(s, x + 7, y + 7, 0x5CB85C);
+        gfx_pixel(s, x + 9, y + 9, 0x5CB85C);
     }
     if (kind == 2) {
         gfx_fill(s, x + 5, y + 4, 6, 8, 0x6FA8DC);
@@ -265,6 +277,8 @@ static void open_selected(struct files *f)
     case 0: go(f, e->name); break;
     case 1: notepad_open(p); break;
     case 2: sketch_open(p); break;
+    case 5: media_open(p); break;
+    case 6: web_open(p); break;
     case 4: {
         char *argv[1] = { e->name };
         const char *why;
@@ -277,7 +291,7 @@ static void open_selected(struct files *f)
     }
     default: {
         char m[160];
-        ksnprintf(m, sizeof m, "Kestrel doesn't have an app for \"%s\" yet. It can open text files, BMP pictures and .elf programs.", e->name);
+        ksnprintf(m, sizeof m, "Kestrel doesn't have an app for \"%s\" yet. It can open text, pictures (.bmp), sounds (.wav), web pages (.html) and programs (.elf).", e->name);
         dialog_alert("Files", m);
     }
     }
@@ -448,6 +462,19 @@ static void on_close(window_t *w)
     kfree(f);
 }
 
+static void on_resize(window_t *w, surface_t *old)
+{
+    (void)old;
+    struct files *f = w->app;
+    int rows = visible_rows(f);
+    if (f->top > f->n - rows) f->top = f->n - rows > 0 ? f->n - rows : 0;
+    if (f->sel >= 0 && f->sel < f->top) f->top = f->sel;
+    if (f->sel >= f->top + rows) f->top = f->sel - rows + 1;
+    draw_chrome(f);
+    draw_list(f);
+    draw_status(f, NULL);
+}
+
 void files_open(const char *path)
 {
     if (!fs_ready()) {
@@ -473,6 +500,8 @@ void files_open(const char *path)
     w->on_key = on_key;
     w->on_tick = on_tick;
     w->on_close = on_close;
+    w->on_resize = on_resize;
+    wm_set_resizable(w, 330, 200);
     gfx_fill(&w->client, 0, 0, cw, ch, COL_FACE);
     strcpy(f->path, "/");
     struct fs_info info;

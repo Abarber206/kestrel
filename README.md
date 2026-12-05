@@ -1,12 +1,51 @@
-# Kestrel OS 0.4
+# Kestrel OS 0.5
 
 A hobby operating system written from scratch for 32-bit x86 PCs, aiming
 for a late-90s desktop feel. It boots with its own bootloader into a
-windowed desktop with a mouse, a taskbar, terminals, a file browser, a
-text editor and a paint app, saves files to a FAT32 disk, and runs real
-programs from the disk side by side in protected user mode.
+windowed desktop with a mouse, a taskbar, resizable windows, terminals, a
+file browser, a text editor, a paint app, a calculator, Solitaire, a media
+player and a web browser. It saves files to a FAT32 disk, runs real programs
+from the disk side by side in protected user mode, plays sound, and talks
+to the network with its own TCP/IP stack.
 
 **Try it in your browser:** https://abarber206.github.io/kestrel/
+
+## Milestone 5: windows, apps, sound and networking
+
+- **Windows**: drag an edge or the corner grip to resize (an outline follows
+  the pointer, like Windows 95); a maximize button and title-bar
+  double-click fill the screen. Terminal, Files, Notepad, Web and Solitaire
+  re-lay themselves out; programs get an `EV_RESIZE` event.
+- **Settings** (`kernel/settings.c`): wallpaper (gradient, solid, checks or a
+  BMP from Pictures), eight window color themes, mouse speed, double-click
+  speed, 12/24-hour clock, volume and system sounds. Saved to
+  `/System/Settings.ini`.
+- **Floating point for programs**: the kernel enables the FPU/SSE and saves
+  each program's FPU registers (`fxsave`/`fxrstor`) when it switches.
+- **Calculator** and **Solitaire** (Klondike: drag or tap-to-move,
+  double-click to the foundations, draw 1 or 3, undo, the bouncing-card win)
+  are ordinary programs in `programs/`.
+- **Sound** (`kernel/sound.c`): a software mixer (tones with envelopes, PCM
+  with resampling) feeding Intel HD Audio (`hda.c`: CORB/RIRB, codec graph
+  walk to every output pin, a 48 kHz DMA stream) or a Sound Blaster 16
+  (`sb16.c`: auto-init 16-bit DMA). Falls back to the PC speaker. System
+  sounds, `play`, `beep` and a Media Player with an oscilloscope. The Music
+  folder has three tunes synthesized by `tools/music.py`.
+- **PCI** (`kernel/pci.c`) and a `pci` command that lists devices.
+- **Network cards**: Intel PRO/1000 family incl. 82574 and I21x (`e1000.c`),
+  Realtek RTL8139 (`rtl8139.c`), Realtek RTL8111/8168 (`rtl8168.c`, untested:
+  no emulator has it) and NE2000 (`ne2k.c`). All polled, no interrupts.
+- **TCP/IP** (`kernel/net.c`): Ethernet, ARP, IPv4, ICMP (ping, both ways),
+  UDP, DHCP, DNS and TCP (retransmission, fast retransmit, flow control).
+  HTTP client (`http.c`) with redirects and chunked encoding. Commands:
+  `net`, `ping`, `host`, `wget`. Long commands run as terminal jobs, so the
+  desktop never freezes; Ctrl+C stops them.
+- **Kestrel Web** (`kernel/web.c`): a small browser. HTML layout with
+  headings, bold, lists, links, rules, simple search forms; drag to scroll;
+  back/forward; non-page files go to `/Downloads`. In the browser version
+  the network runs through v86's fetch() backend, so Kestrel can reach
+  sites that allow cross-origin requests (and its own site, `docs/web/`).
+  Not yet: HTTPS on real hardware (needs TLS), Wi-Fi.
 
 ## Milestone 4: multitasking and programs
 
@@ -128,12 +167,16 @@ Needs `gcc` (with 32-bit support), `nasm`, `binutils`, `python3`, and
 | 0x30000000-0x3FFFFFFF | kernel heap |
 | 0x40000000-0xBFFFFFFF | user programs (one address space each) |
 | 0xD0000000 | framebuffer window |
+| 0xE0000000 | device registers (PCI memory BARs), 16 MiB |
 
 ## Testing tools
 
 - `tools/qemu_test.py` boots the image in headless QEMU, types commands,
   drives the mouse and takes screenshots. `QEMU_DISK=ahci` or `QEMU_DISK=usb`
-  boots from an AHCI disk or a USB stick, like a real PC.
+  boots from an AHCI disk or a USB stick, like a real PC. `QEMU_EXTRA` adds
+  devices, e.g. `-device intel-hda -device hda-output,audiodev=a
+  -audiodev wav,id=a,path=out.wav` to record what Kestrel plays, or
+  `-nic user,model=rtl8139` to try another network card.
 - `tools/v86_test.mjs` does the same in v86 under Node.
 - `tools/web_test.py` drives the browser version in headless Chrome, as a
   touchscreen phone and as a desktop with a mouse.
@@ -150,6 +193,6 @@ Put it in `programs/`, add its name to `PROGS` in the Makefile, and `make`.
 
 ## Next milestones
 
-1. Resizable and maximizable windows, wallpaper and color settings
-2. More apps: calculator, a card game, an image viewer
-3. Sound (Sound Blaster 16 / AC'97) and networking
+1. TLS (https) so the browser works on real hardware beyond plain-http sites
+2. USB keyboard and mouse drivers (for PCs without PS/2 emulation)
+3. A network API for programs, and more apps

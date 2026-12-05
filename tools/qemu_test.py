@@ -116,7 +116,7 @@ def main():
         "qemu-system-i386", *drive, "-m", os.environ.get("QEMU_MEM", "128"),
         "-serial", f"file:{serial}", "-display", "none", "-no-reboot",
         "-monitor", f"unix:{sock},server,nowait", "-qmp", f"unix:{qsock},server,nowait",
-    ] + (["-machine", machine] if machine else []))
+    ] + (["-machine", machine] if machine else []) + os.environ.get("QEMU_EXTRA", "").split())
     try:
         mon = Monitor(sock)
         qmp = QMP(qsock)

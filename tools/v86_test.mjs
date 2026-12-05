@@ -27,8 +27,11 @@ while (!serial.includes("boot complete") && Date.now() - start < 60000) await sl
 console.log(`boot took ${((Date.now() - start) / 1000).toFixed(1)}s`);
 await sleep(1500);
 
-emulator.keyboard_send_text(text);
-await sleep(3000);
+// several pieces of text can be separated by "|||"; each is typed 2.5 s apart
+for (const part of text.replace(/\\n/g, "\n").split("|||")) {
+    emulator.keyboard_send_text(part);
+    await sleep(2500);
+}
 
 // dump the SVGA framebuffer
 const vga = emulator.v86.cpu.devices.vga;

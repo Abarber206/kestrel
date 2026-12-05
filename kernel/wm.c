@@ -9,7 +9,7 @@
  * keyboard and mouse, calls the windows' handlers, ticks timers, and
  * repaints what changed.
  */
-#include "kernel.h"
+#include "net.h"
 
 #define MAXWIN    16
 #define BORDER    4
@@ -24,13 +24,17 @@ static window_t *zorder[MAXWIN];            /* bottom ... top */
 static window_t *tasks[MAXWIN];             /* creation order, for the taskbar */
 static int nwin;
 static window_t *focused;
-static surface_t wallpaper, taskbar, menu;
+static surface_t wallpaper, backdrop, taskbar, menu;   /* backdrop = wallpaper minus icons */
 
 static int mx, my;                          /* cursor */
 static uint8_t mbtn;
 
-enum { DRAG_NONE, DRAG_MOVE, DRAG_CLIENT, DRAG_BUTTON, DRAG_MENU };
+enum { DRAG_NONE, DRAG_MOVE, DRAG_CLIENT, DRAG_BUTTON, DRAG_MENU, DRAG_RESIZE };
+enum { RZ_LEFT = 1, RZ_RIGHT = 2, RZ_TOP = 4, RZ_BOTTOM = 8 };
 static int drag_mode, drag_dx, drag_dy, pressed_btn;
+static int rz_edges, rz_mx, rz_my;          /* resize: which edges, where it started */
+static rect_t rz_start, rz_now;             /* resize: outline shown while dragging */
+static uint32_t title_click_ms, title_click_id;
 static bool btn_hover;
 static window_t *drag_win;
 
@@ -68,6 +72,7 @@ static void mark(rect_t r)
     dirty[ndirty++] = r;
 }
 
+static void mark_outline(rect_t r);
 static rect_t win_rect(window_t *w) { rect_t r = { w->x, w->y, w->w, w->h }; return r; }
 
 void wm_invalidate_client(window_t *w, int x, int y, int cw, int ch)
@@ -122,12 +127,38 @@ static const struct { const char *label; int app; } icons[] = {
     { "Files", APP_FILES },
     { "Notepad", APP_NOTEPAD },
     { "Sketch", APP_SKETCH },
+    { "Calculator", APP_CALC },
+    { "Solitaire", APP_SOLITAIRE },
+    { "Web", APP_WEB },
+    { "Media", APP_MEDIA },
     { "Programs", APP_PROGRAMS },
-    { "About", APP_ABOUT },
+    { "Settings", APP_SETTINGS },
 };
 #define NICONS ((int)(sizeof icons / sizeof icons[0]))
+#define ICON_W 84
+#define ICON_H 56
 
-static rect_t icon_rect(int i) { rect_t r = { 6, 8 + i * 68, 76, 62 }; return r; }
+static int icons_per_col(void)
+{
+    int n = (sh - TASKBAR_H - 8) / ICON_H;
+    return n < 1 ? 1 : n;
+}
+
+static rect_t icon_rect(int i)
+{
+    int per = icons_per_col();
+    rect_t r = { 4 + (i / per) * ICON_W, 8 + (i % per) * ICON_H, ICON_W - 6, ICON_H - 4 };
+    return r;
+}
+
+static rect_t icons_area(void)
+{
+    rect_t a = { 0, 0, 0, 0 };
+    for (int i = 0; i < NICONS; i++)
+        a = i ? rect_union(a, icon_rect(i)) : icon_rect(i);
+    a.x = 0; a.w += 8; a.h += 4;
+    return a;
+}
 
 static void icon_art(surface_t *s, int app, int x, int y)
 {
@@ -182,6 +213,62 @@ static void icon_art(surface_t *s, int app, int x, int y)
             gfx_hline(s, x + 9, y + 8 + i * 3, i == 5 ? 8 : 14, 0x5577AA);
         gfx_fill(s, x + 5, y + 2, 22, 3, 0x4B86C7);
         break;
+    case APP_SETTINGS:
+        gfx_fill(s, x + 3, y + 3, 26, 20, 0x3A3F46);              /* a little monitor */
+        gfx_fill(s, x + 5, y + 5, 22, 16, 0x2E8C8C);
+        gfx_fill(s, x + 12, y + 23, 8, 3, 0x5A6470);
+        gfx_fill(s, x + 8, y + 26, 16, 2, 0x3A3F46);
+        gfx_disc(s, x + 22, y + 21, 7, 0x8A9098);                /* and a gear */
+        for (int i = 0; i < 8; i++) {
+            static const int dx[] = { 0, 6, 8, 6, 0, -6, -8, -6 }, dy[] = { -8, -6, 0, 6, 8, 6, 0, -6 };
+            gfx_fill(s, x + 21 + dx[i], y + 20 + dy[i], 3, 3, 0x8A9098);
+        }
+        gfx_disc(s, x + 22, y + 21, 3, 0x2E8C8C);
+        break;
+    case APP_CALC:
+        gfx_fill(s, x + 6, y + 1, 21, 29, 0x5A6470);
+        gfx_bevel(s, x + 6, y + 1, 21, 29, true);
+        gfx_fill(s, x + 9, y + 4, 15, 6, 0xB8D8A8);
+        for (int r = 0; r < 4; r++)
+            for (int c = 0; c < 3; c++)
+                gfx_fill(s, x + 9 + c * 5, y + 13 + r * 4, 4, 3, (r == 3 && c == 2) ? COL_ACCENT : 0xE4E2DE);
+        break;
+    case APP_SOLITAIRE:
+        gfx_fill(s, x + 3, y + 6, 16, 22, 0xFFFFFF);
+        gfx_bevel(s, x + 3, y + 6, 16, 22, false);
+        gfx_fill(s, x + 5, y + 8, 12, 18, 0x2050A0);
+        gfx_fill(s, x + 13, y + 2, 16, 22, 0xFFFFFF);
+        gfx_hline(s, x + 13, y + 2, 16, COL_SHADOW);
+        gfx_hline(s, x + 13, y + 23, 16, COL_DARK);
+        gfx_vline(s, x + 13, y + 2, 22, COL_SHADOW);
+        gfx_vline(s, x + 28, y + 2, 22, COL_DARK);
+        gfx_disc(s, x + 19, y + 11, 3, 0xD02030);                /* a heart */
+        gfx_disc(s, x + 24, y + 11, 3, 0xD02030);
+        for (int i = 0; i < 6; i++)
+            gfx_hline(s, x + 16 + i, y + 13 + i, 11 - 2 * i, 0xD02030);
+        break;
+    case APP_WEB:
+        gfx_disc(s, x + 16, y + 16, 13, 0x2A64B8);
+        gfx_disc(s, x + 16, y + 16, 12, 0x3E86D8);
+        gfx_disc(s, x + 11, y + 11, 5, 0x5CB85C);                 /* continents */
+        gfx_disc(s, x + 20, y + 19, 6, 0x5CB85C);
+        gfx_disc(s, x + 13, y + 23, 3, 0x5CB85C);
+        gfx_hline(s, x + 4, y + 16, 25, 0xBFE0FF);
+        gfx_vline(s, x + 16, y + 4, 25, 0xBFE0FF);
+        break;
+    case APP_MEDIA:
+        gfx_fill(s, x + 2, y + 6, 28, 20, 0x30343A);
+        gfx_bevel(s, x + 2, y + 6, 28, 20, true);
+        gfx_disc(s, x + 10, y + 16, 6, 0x101214);
+        gfx_disc(s, x + 10, y + 16, 2, 0x8A9098);
+        gfx_disc(s, x + 22, y + 16, 6, 0x101214);
+        gfx_disc(s, x + 22, y + 16, 2, 0x8A9098);
+        for (int i = 0; i < 5; i++)                               /* a musical note */
+            gfx_vline(s, x + 25, y + 1 + i, 1, 0);
+        gfx_fill(s, x + 24, y + 0, 2, 9, COL_ACCENT);
+        gfx_disc(s, x + 22, y + 9, 2, COL_ACCENT);
+        gfx_fill(s, x + 26, y + 0, 4, 2, COL_ACCENT);
+        break;
     case APP_ABOUT:
         gfx_disc(s, x + 16, y + 16, 13, 0x1F4E9C);
         gfx_disc(s, x + 15, y + 15, 11, 0x3A78D0);
@@ -192,27 +279,102 @@ static void icon_art(surface_t *s, int app, int x, int y)
     }
 }
 
-static void render_wallpaper(void)
+static uint32_t mix(uint32_t a, uint32_t b, int k, int n)    /* a..b, k/n of the way */
 {
-    for (int y = 0; y < sh; y++) {
-        int k = y * 40 / sh;
-        uint32_t c = (uint32_t)((0x1E + k / 3) << 16 | (0x6E - k / 2) << 8 | (0x73 - k / 2));
-        gfx_hline(&wallpaper, 0, y, sw, c);
+    int r = (int)(a >> 16 & 255) + ((int)(b >> 16 & 255) - (int)(a >> 16 & 255)) * k / n;
+    int g = (int)(a >> 8 & 255) + ((int)(b >> 8 & 255) - (int)(a >> 8 & 255)) * k / n;
+    int bl = (int)(a & 255) + ((int)(b & 255) - (int)(a & 255)) * k / n;
+    return (uint32_t)(r << 16 | g << 8 | bl);
+}
+
+static uint32_t shade(uint32_t c, int pct)          /* pct < 100 darker, > 100 lighter */
+{
+    if (pct <= 100) return mix(0, c, pct, 100);
+    return mix(c, 0xFFFFFF, pct - 100, 100);
+}
+
+static void paint_background(void)
+{
+    uint32_t c = g_set.wall_color;
+    if (g_set.wall_style == WALL_PICTURE && g_set.wall_picture[0]) {
+        void *data;
+        uint32_t size;
+        surface_t pic = { 0 };
+        const char *why;
+        if (fs_read(g_set.wall_picture, &data, &size) == 0) {
+            bmp_decode(data, size, &pic, &why);
+            kfree(data);
+        }
+        if (pic.px) {
+            /* fill the screen, keeping the picture's shape (crop what overflows) */
+            int sx = sw * 256 / pic.w, sy = sh * 256 / pic.h;
+            int sc = sx > sy ? sx : sy;
+            if (sc < 1) sc = 1;
+            int dw = pic.w * sc / 256, dh = pic.h * sc / 256;
+            int ox = (dw - sw) / 2, oy = (dh - sh) / 2;
+            for (int y = 0; y < sh; y++) {
+                int py = (y + oy) * 256 / sc;
+                if (py >= pic.h) py = pic.h - 1;
+                uint32_t *row = backdrop.px + y * backdrop.stride;
+                const uint32_t *src = pic.px + py * pic.stride;
+                for (int x = 0; x < sw; x++) {
+                    int px = (x + ox) * 256 / sc;
+                    row[x] = src[px < pic.w ? px : pic.w - 1];
+                }
+            }
+            gfx_free(&pic);
+            return;
+        }
     }
+    switch (g_set.wall_style) {
+    case WALL_SOLID:
+        gfx_fill(&backdrop, 0, 0, sw, sh, c);
+        break;
+    case WALL_CHECKS: {
+        uint32_t a = shade(c, 112), b = shade(c, 92);
+        for (int y = 0; y < sh; y++)
+            for (int x = 0; x < sw; x += 16)
+                gfx_hline(&backdrop, x, y, 16, ((x / 16 + y / 16) & 1) ? a : b);
+        break;
+    }
+    default:
+        for (int y = 0; y < sh; y++)
+            gfx_hline(&backdrop, 0, y, sw, mix(shade(c, 110), shade(c, 62), y, sh));
+        break;
+    }
+}
+
+static void draw_icons(void)
+{
     for (int i = 0; i < NICONS; i++) {
         rect_t r = icon_rect(i);
-        icon_art(&wallpaper, icons[i].app, r.x + 22, r.y + 2);
+        icon_art(&wallpaper, icons[i].app, r.x + (r.w - 32) / 2, r.y + 2);
         const char *l = icons[i].label;
         int tw = (int)strlen(l) * 8;
-        int tx = r.x + (r.w - tw) / 2, ty = r.y + 36;
+        int tx = r.x + (r.w - tw) / 2, ty = r.y + 35;
         if (i == icon_sel) {
             gfx_fill(&wallpaper, tx - 3, ty - 1, tw + 6, 18, COL_NAVY);
             gfx_text(&wallpaper, tx, ty, l, 0xFFFFFF, 0, true);
         } else {
-            gfx_text(&wallpaper, tx + 1, ty + 1, l, 0x0B2A2C, 0, true);
+            gfx_text(&wallpaper, tx + 1, ty + 1, l, 0x101010, 0, true);
             gfx_text(&wallpaper, tx, ty, l, 0xFFFFFF, 0, true);
         }
     }
+}
+
+static void render_wallpaper(void)
+{
+    paint_background();
+    gfx_blit(&wallpaper, 0, 0, &backdrop, 0, 0, sw, sh);
+    draw_icons();
+}
+
+/* when only the selection moves, repaint just the icon area */
+static void repaint_icons(void)
+{
+    rect_t a = icons_area();
+    gfx_blit(&wallpaper, a.x, a.y, &backdrop, a.x, a.y, a.w, a.h);
+    draw_icons();
 }
 
 static int icon_at(int x, int y)
@@ -228,19 +390,25 @@ static void select_icon(int i)
     if (icon_sel == i)
         return;
     icon_sel = i;
-    render_wallpaper();
-    rect_t r = { 0, 0, 90, 8 + NICONS * 68 };
-    mark(r);
+    repaint_icons();
+    mark(icons_area());
 }
 
 /* ------------------------------------------------------------------ */
 /* window frames                                                       */
 /* ------------------------------------------------------------------ */
-static rect_t title_button(window_t *w, int which)    /* 1 = close, 2 = minimize */
+/* 1 = close, 2 = minimize, 3 = maximize (resizable windows only) */
+static rect_t title_button(window_t *w, int which)
 {
-    rect_t r = { w->w - (which == 1 ? 24 : 42), 7, 16, 14 };
+    int x = w->w - 24;
+    if (which == 3) x = w->w - 42;
+    if (which == 2) x = w->w - (w->resizable ? 60 : 42);
+    rect_t r = { x, 7, 16, 14 };
+    if (which == 3 && !w->resizable) r.w = 0;
     return r;
 }
+
+static int nbuttons(window_t *w) { return w->resizable ? 3 : 2; }
 
 static void draw_frame(window_t *w)
 {
@@ -259,26 +427,40 @@ static void draw_frame(window_t *w)
     gfx_logo(s, 9, 11, active ? COL_ACCENT : 0xDDDAD4, 1);
 
     char t[48];
-    int maxc = (w->w - 28 - 52) / 8;
+    int maxc = (w->w - 28 - 10 - 18 * nbuttons(w)) / 8;
     if (maxc < 0) maxc = 0;
     if (maxc > 47) maxc = 47;
     strncpy(t, w->title, (size_t)maxc);
     t[maxc] = 0;
     gfx_text_bold(s, 28, 6, t, active ? 0xFFFFFF : 0xE8E6E2);
 
-    for (int b = 1; b <= 2; b++) {
+    for (int b = 1; b <= nbuttons(w); b++) {
         rect_t r = title_button(w, b);
         bool down = drag_mode == DRAG_BUTTON && drag_win == w && pressed_btn == b && btn_hover;
         gfx_fill(s, r.x, r.y, r.w, r.h, COL_FACE);
         gfx_bevel(s, r.x, r.y, r.w, r.h, !down);
-        int o = down ? 1 : 0;
+        int o = down ? 1 : 0, bx = r.x + o, by = r.y + o;
         if (b == 1) {
             for (int i = 0; i < 6; i++) {
-                gfx_fill(s, r.x + 5 + i + o, r.y + 4 + i + o, 2, 1, COL_DARK);
-                gfx_fill(s, r.x + 10 - i + o, r.y + 4 + i + o, 2, 1, COL_DARK);
+                gfx_fill(s, bx + 5 + i, by + 4 + i, 2, 1, COL_DARK);
+                gfx_fill(s, bx + 10 - i, by + 4 + i, 2, 1, COL_DARK);
             }
+        } else if (b == 2) {
+            gfx_fill(s, bx + 4, by + 9, 7, 2, COL_DARK);
+        } else if (!w->maximized) {
+            gfx_fill(s, bx + 3, by + 2, 9, 2, COL_DARK);          /* one big box */
+            gfx_vline(s, bx + 3, by + 2, 9, COL_DARK);
+            gfx_vline(s, bx + 11, by + 2, 9, COL_DARK);
+            gfx_hline(s, bx + 3, by + 10, 9, COL_DARK);
         } else {
-            gfx_fill(s, r.x + 4 + o, r.y + 9 + o, 7, 2, COL_DARK);
+            gfx_fill(s, bx + 5, by + 1, 7, 2, COL_DARK);          /* two boxes: restore */
+            gfx_vline(s, bx + 11, by + 1, 6, COL_DARK);
+            gfx_hline(s, bx + 9, by + 6, 3, COL_DARK);
+            gfx_vline(s, bx + 5, by + 1, 3, COL_DARK);
+            gfx_fill(s, bx + 2, by + 4, 7, 2, COL_DARK);
+            gfx_vline(s, bx + 2, by + 4, 7, COL_DARK);
+            gfx_vline(s, bx + 8, by + 4, 7, COL_DARK);
+            gfx_hline(s, bx + 2, by + 10, 7, COL_DARK);
         }
     }
 }
@@ -343,11 +525,18 @@ static void render_taskbar(void)
 
     struct rtc_time tm;
     rtc_read(&tm);
-    clock_minute = tm.minute;
+    clock_minute = g_set.clock_seconds ? tm.second : tm.minute;
     char buf[16];
     int h12 = tm.hour % 12;
     if (h12 == 0) h12 = 12;
-    ksnprintf(buf, sizeof buf, "%d:%02d %s", h12, tm.minute, tm.hour < 12 ? "AM" : "PM");
+    if (g_set.clock24 && g_set.clock_seconds)
+        ksnprintf(buf, sizeof buf, "%02d:%02d:%02d", tm.hour, tm.minute, tm.second);
+    else if (g_set.clock24)
+        ksnprintf(buf, sizeof buf, "%02d:%02d", tm.hour, tm.minute);
+    else if (g_set.clock_seconds)
+        ksnprintf(buf, sizeof buf, "%d:%02d:%02d%s", h12, tm.minute, tm.second, tm.hour < 12 ? "a" : "p");
+    else
+        ksnprintf(buf, sizeof buf, "%d:%02d %s", h12, tm.minute, tm.hour < 12 ? "AM" : "PM");
     rect_t c = clock_rect();
     gfx_bevel(s, c.x, c.y - oy, c.w, c.h, false);
     int tw = (int)strlen(buf) * 8;
@@ -357,14 +546,20 @@ static void render_taskbar(void)
     mark(whole);
 }
 
-enum { ACT_TERM, ACT_FILES, ACT_NOTEPAD, ACT_SKETCH, ACT_PROGRAMS, ACT_ABOUT, ACT_SEP, ACT_RESTART, ACT_SHUTDOWN };
+enum { ACT_SEP = -1, ACT_RESTART = -2, ACT_SHUTDOWN = -3 };
 static const struct { const char *label; int act; } menu_items[] = {
-    { "Terminal", ACT_TERM },
-    { "Files", ACT_FILES },
-    { "Notepad", ACT_NOTEPAD },
-    { "Sketch", ACT_SKETCH },
-    { "Programs", ACT_PROGRAMS },
-    { "About Kestrel", ACT_ABOUT },
+    { "Terminal", APP_TERMINAL },
+    { "Files", APP_FILES },
+    { "Notepad", APP_NOTEPAD },
+    { "Sketch", APP_SKETCH },
+    { "Calculator", APP_CALC },
+    { "Solitaire", APP_SOLITAIRE },
+    { "Web Browser", APP_WEB },
+    { "Media Player", APP_MEDIA },
+    { "Programs", APP_PROGRAMS },
+    { "", ACT_SEP },
+    { "Settings", APP_SETTINGS },
+    { "About Kestrel", APP_ABOUT },
     { "", ACT_SEP },
     { "Restart", ACT_RESTART },
     { "Shut Down", ACT_SHUTDOWN },
@@ -435,14 +630,9 @@ static void set_menu(bool open)
 static void menu_action(int i)
 {
     switch (menu_items[i].act) {
-    case ACT_TERM: wm_launch(APP_TERMINAL); break;
-    case ACT_FILES: wm_launch(APP_FILES); break;
-    case ACT_NOTEPAD: wm_launch(APP_NOTEPAD); break;
-    case ACT_SKETCH: wm_launch(APP_SKETCH); break;
-    case ACT_PROGRAMS: wm_launch(APP_PROGRAMS); break;
-    case ACT_ABOUT: wm_launch(APP_ABOUT); break;
-    case ACT_RESTART: reboot();
+    case ACT_RESTART: sound_farewell(); reboot();
     case ACT_SHUTDOWN: shutdown_screen();
+    default: wm_launch(menu_items[i].act); break;
     }
 }
 
@@ -530,6 +720,8 @@ void wm_close(window_t *w)
         return;
     w->closing = true;                 /* freed after the current event */
     mark(win_rect(w));
+    if (drag_win == w && drag_mode == DRAG_RESIZE)
+        mark_outline(rz_now);
     if (drag_win == w) {
         drag_win = NULL;
         drag_mode = DRAG_NONE;
@@ -587,6 +779,22 @@ void wm_launch(int app)
     case APP_SKETCH: sketch_open(NULL); break;
     case APP_PROGRAMS: files_open("/Programs"); break;
     case APP_ABOUT: about_open(); break;
+    case APP_SETTINGS: settings_open(); break;
+    case APP_CALC: wm_launch_program("/Programs/calc.elf"); break;
+    case APP_SOLITAIRE: wm_launch_program("/Programs/solitaire.elf"); break;
+    case APP_WEB: web_open(NULL); break;
+    case APP_MEDIA: media_open(NULL); break;
+    }
+}
+
+void wm_launch_program(const char *path)
+{
+    char *argv[1] = { (char *)path };
+    const char *why = NULL;
+    if (proc_spawn(path, 1, argv, NULL, &why) < 0) {
+        char m[200];
+        ksnprintf(m, sizeof m, "Couldn't start %s: %s.", path, why ? why : "unknown error");
+        dialog_alert("Kestrel", m);
     }
 }
 
@@ -618,6 +826,155 @@ void wm_set_title(window_t *w, const char *title)
     w->title[sizeof w->title - 1] = 0;
     redraw_frame(w);
     render_taskbar();
+}
+
+const surface_t *wm_backdrop(void) { return &backdrop; }
+
+void wm_set_resizable(window_t *w, int min_cw, int min_ch)
+{
+    w->resizable = true;
+    w->min_cw = min_cw;
+    w->min_ch = min_ch;
+    redraw_frame(w);
+}
+
+static int max_cw(void) { return sw - 2 * BORDER; }
+static int max_ch(void) { return sh - TASKBAR_H - CLIENT_Y - BORDER; }
+
+void wm_resize(window_t *w, int cw, int ch)
+{
+    if (cw < w->min_cw) cw = w->min_cw;
+    if (ch < w->min_ch) ch = w->min_ch;
+    if (cw > max_cw()) cw = max_cw();
+    if (ch > max_ch()) ch = max_ch();
+    if (cw == w->client.w && ch == w->client.h)
+        return;
+    surface_t ns = gfx_alloc(cw + 2 * BORDER, ch + CLIENT_Y + BORDER);
+    if (!ns.px)
+        return;                        /* not enough memory: keep the old size */
+    if (!w->minimized && !w->closing) mark(win_rect(w));
+    surface_t old = w->surf, old_client = w->client;
+    w->surf = ns;
+    w->w = ns.w;
+    w->h = ns.h;
+    w->client = gfx_sub(&w->surf, BORDER, CLIENT_Y, cw, ch);
+    gfx_fill(&w->client, 0, 0, cw, ch, COL_FACE);
+    draw_frame(w);
+    if (w->on_resize)
+        w->on_resize(w, &old_client);
+    gfx_free(&old);
+    if (!w->minimized && !w->closing) mark(win_rect(w));
+}
+
+static void toggle_maximize(window_t *w)
+{
+    if (!w->resizable)
+        return;
+    if (!w->maximized) {
+        w->rx = w->x; w->ry = w->y;
+        w->rw = w->client.w; w->rh = w->client.h;
+        w->maximized = true;
+        wm_move(w, 0, 0);
+        wm_resize(w, max_cw(), max_ch());
+    } else {
+        w->maximized = false;
+        wm_resize(w, w->rw, w->rh);
+        wm_move(w, w->rx, w->ry);
+    }
+    redraw_frame(w);
+}
+
+/* which edges of a resizable window are under (lx, ly), window coordinates */
+static int resize_zone(window_t *w, int lx, int ly)
+{
+    if (!w->resizable || w->maximized)
+        return 0;
+    if (lx >= w->w - 16 && ly >= w->h - 16)
+        return RZ_RIGHT | RZ_BOTTOM;               /* the grip: easy to hit with a finger */
+    int z = 0;
+    if (lx < BORDER + 1) z |= RZ_LEFT;
+    if (lx >= w->w - BORDER - 1) z |= RZ_RIGHT;
+    if (ly < 3) z |= RZ_TOP;
+    if (ly >= w->h - BORDER - 1) z |= RZ_BOTTOM;
+    return z;
+}
+
+static void mark_outline(rect_t r)
+{
+    rect_t e[4] = {
+        { r.x, r.y, r.w, 3 }, { r.x, r.y + r.h - 3, r.w, 3 },
+        { r.x, r.y, 3, r.h }, { r.x + r.w - 3, r.y, 3, r.h },
+    };
+    for (int i = 0; i < 4; i++) mark(e[i]);
+}
+
+static void resize_track(void)
+{
+    window_t *w = drag_win;
+    int dx = mx - rz_mx, dy = my - rz_my;
+    rect_t r = rz_start;
+    int minw = w->min_cw + 2 * BORDER, minh = w->min_ch + CLIENT_Y + BORDER;
+    int maxw = sw, maxh = sh - TASKBAR_H;
+    if (rz_edges & RZ_RIGHT) r.w += dx;
+    if (rz_edges & RZ_BOTTOM) r.h += dy;
+    if (rz_edges & RZ_LEFT) { r.x += dx; r.w -= dx; }
+    if (rz_edges & RZ_TOP) { r.y += dy; r.h -= dy; }
+    if (r.w < minw) { if (rz_edges & RZ_LEFT) r.x -= minw - r.w; r.w = minw; }
+    if (r.h < minh) { if (rz_edges & RZ_TOP) r.y -= minh - r.h; r.h = minh; }
+    if (r.w > maxw) { if (rz_edges & RZ_LEFT) r.x += r.w - maxw; r.w = maxw; }
+    if (r.h > maxh) { if (rz_edges & RZ_TOP) r.y += r.h - maxh; r.h = maxh; }
+    if (r.y < 0) { r.h += r.y; r.y = 0; }
+    if (r.x == rz_now.x && r.y == rz_now.y && r.w == rz_now.w && r.h == rz_now.h)
+        return;
+    mark_outline(rz_now);
+    rz_now = r;
+    mark_outline(rz_now);
+}
+
+static void draw_outline(surface_t *scr, rect_t clip)
+{
+    rect_t r = rz_now;
+    for (int t = 0; t < 3; t++) {
+        rect_t e[4] = {
+            { r.x, r.y + t, r.w, 1 }, { r.x, r.y + r.h - 1 - t, r.w, 1 },
+            { r.x + t, r.y, 1, r.h }, { r.x + r.w - 1 - t, r.y, 1, r.h },
+        };
+        for (int i = 0; i < 4; i++) {
+            rect_t ir;
+            if (!rect_intersect(e[i], clip, &ir))
+                continue;
+            for (int y = ir.y; y < ir.y + ir.h; y++)
+                for (int x = ir.x; x < ir.x + ir.w; x++)
+                    if ((x + y) & 1)
+                        scr->px[y * scr->stride + x] ^= 0xFFFFFF;
+        }
+    }
+}
+
+static void draw_grip(surface_t *scr, window_t *w, rect_t clip)
+{
+    int x0 = w->x + w->w - BORDER - 13, y0 = w->y + w->h - BORDER - 13;
+    for (int i = 0; i < 3; i++) {
+        for (int k = 0; k < 12 - i * 4; k++) {
+            int px = x0 + i * 4 + k + 1, py = y0 + 12 - k;
+            uint32_t c = (k & 1) ? COL_SHADOW : COL_LIGHT;
+            if (px >= clip.x && px < clip.x + clip.w && py >= clip.y && py < clip.y + clip.h)
+                scr->px[py * scr->stride + px] = c;
+            if (px + 1 >= clip.x && px + 1 < clip.x + clip.w && py >= clip.y && py < clip.y + clip.h)
+                scr->px[py * scr->stride + px + 1] = COL_SHADOW;
+        }
+    }
+}
+
+void wm_settings_changed(void)
+{
+    settings_apply_theme();
+    render_wallpaper();
+    for (int i = 0; i < nwin; i++)
+        if (!zorder[i]->closing) draw_frame(zorder[i]);
+    render_taskbar();
+    if (menu_open) render_menu();
+    wm_screen_lost();
 }
 
 /* ------------------------------------------------------------------ */
@@ -661,7 +1018,18 @@ static void mouse_down(void)
         if (w != focused || zorder[nwin - 1] != w)
             wm_focus(w);
         int lx = mx - w->x, ly = my - w->y;
-        for (int b = 1; b <= 2; b++) {
+        int z = resize_zone(w, lx, ly);
+        if (z) {
+            drag_mode = DRAG_RESIZE;
+            drag_win = w;
+            rz_edges = z;
+            rz_mx = mx;
+            rz_my = my;
+            rz_start = rz_now = win_rect(w);
+            mark_outline(rz_now);
+            return;
+        }
+        for (int b = 1; b <= nbuttons(w); b++) {
             if (rect_has(title_button(w, b), lx, ly)) {
                 drag_mode = DRAG_BUTTON;
                 drag_win = w;
@@ -672,6 +1040,16 @@ static void mouse_down(void)
             }
         }
         if (ly < CLIENT_Y) {
+            uint32_t now = timer_ms();
+            if (w->resizable && title_click_id == w->id && now - title_click_ms < (uint32_t)g_set.dbl_ms) {
+                title_click_id = 0;
+                toggle_maximize(w);    /* double-click the title bar */
+                return;
+            }
+            title_click_id = w->id;
+            title_click_ms = now;
+            if (w->maximized)
+                return;                /* maximized windows stay put */
             drag_mode = DRAG_MOVE;
             drag_win = w;
             drag_dx = lx;
@@ -686,7 +1064,7 @@ static void mouse_down(void)
             static int lx0, ly0;
             uint32_t now = timer_ms();
             int ddx = mx - lx0, ddy = my - ly0;
-            if (w->id == last_id && now - last_ms < 500 && ddx * ddx + ddy * ddy < 144) {
+            if (w->id == last_id && now - last_ms < (uint32_t)g_set.dbl_ms && ddx * ddx + ddy * ddy < 144) {
                 client_event(w, MOUSE_DBL);
                 last_id = 0;
             } else {
@@ -703,7 +1081,7 @@ static void mouse_down(void)
     int ic = icon_at(mx, my);
     uint32_t now = timer_ms();
     int ddx = mx - last_cx, ddy = my - last_cy;
-    if (ic >= 0 && ic == last_icon && now - last_click_ms < 500 && ddx * ddx + ddy * ddy < 144) {
+    if (ic >= 0 && ic == last_icon && now - last_click_ms < (uint32_t)g_set.dbl_ms && ddx * ddx + ddy * ddy < 144) {
         last_icon = -1;
         select_icon(ic);
         wm_launch(icons[ic].app);
@@ -744,6 +1122,9 @@ static void mouse_move(void)
     case DRAG_CLIENT:
         client_event(w, MOUSE_MOVE);
         break;
+    case DRAG_RESIZE:
+        resize_track();
+        break;
     case DRAG_BUTTON: {
         bool h = rect_has(title_button(w, pressed_btn), mx - w->x, my - w->y);
         if (h != btn_hover) {
@@ -777,6 +1158,18 @@ static void mouse_up(void)
         redraw_frame(w);
         if (hit && pressed_btn == 1) wm_close(w);
         else if (hit && pressed_btn == 2) minimize(w);
+        else if (hit && pressed_btn == 3) toggle_maximize(w);
+        break;
+    }
+    case DRAG_RESIZE: {
+        mark_outline(rz_now);
+        rect_t r = rz_now;
+        if (r.w != w->w || r.h != w->h) {
+            wm_move(w, r.x, r.y);
+            wm_resize(w, r.w - 2 * BORDER, r.h - CLIENT_Y - BORDER);
+        } else if (r.x != w->x || r.y != w->y) {
+            wm_move(w, r.x, r.y);
+        }
         break;
     }
     }
@@ -789,9 +1182,17 @@ static void handle_mouse(const struct mouse_event *ev)
         mx = (int)((uint32_t)ev->x * (uint32_t)sw / 65536u);
         my = (int)((uint32_t)ev->y * (uint32_t)sh / 65536u);
     } else {
-        int dx = ev->x, dy = ev->y;
-        if (dx > 6 || dx < -6) dx *= 2;           /* a little acceleration */
-        if (dy > 6 || dy < -6) dy *= 2;
+        /* speed 1..5 scales by 1/2, 3/4, 1, 3/2, 2; fast flicks go twice as far */
+        static const int num[] = { 1, 3, 1, 3, 2 }, den[] = { 2, 4, 1, 2, 1 };
+        static int remx, remy;
+        int sp = g_set.mouse_speed < 1 ? 3 : g_set.mouse_speed > 5 ? 5 : g_set.mouse_speed;
+        int dx = ev->x * num[sp - 1] + remx, dy = ev->y * num[sp - 1] + remy;
+        remx = dx % den[sp - 1];
+        remy = dy % den[sp - 1];
+        dx /= den[sp - 1];
+        dy /= den[sp - 1];
+        if (ev->x > 6 || ev->x < -6) dx *= 2;
+        if (ev->y > 6 || ev->y < -6) dy *= 2;
         mx += dx;
         my += dy;
     }
@@ -852,6 +1253,8 @@ static void compose(rect_t r)
         if (w->minimized || w->closing || !rect_intersect(r, win_rect(w), &ir))
             continue;
         gfx_blit(scr, ir.x, ir.y, &w->surf, ir.x - w->x, ir.y - w->y, ir.w, ir.h);
+        if (w->resizable && !w->maximized)
+            draw_grip(scr, w, ir);
     }
     rect_t tr = { 0, sh - TASKBAR_H, sw, TASKBAR_H }, ir;
     if (rect_intersect(r, tr, &ir))
@@ -861,6 +1264,8 @@ static void compose(rect_t r)
         if (rect_intersect(r, mr, &ir))
             gfx_blit(scr, ir.x, ir.y, &menu, ir.x - menu_x, ir.y - menu_y, ir.w, ir.h);
     }
+    if (drag_mode == DRAG_RESIZE)
+        draw_outline(scr, r);
     if (rect_intersect(r, cursor_rect(), NULL))
         draw_cursor(scr, r);
     fb_flush(r.x, r.y, r.w, r.h);
@@ -884,12 +1289,14 @@ void wm_init(void)
     mx = sw / 2;
     my = sh / 2;
     wallpaper = gfx_alloc(sw, sh);
+    backdrop = gfx_alloc(sw, sh);
     taskbar = gfx_alloc(sw, TASKBAR_H);
     menu = gfx_alloc(MENU_W, item_y(NMENU) + 4);
-    if (!wallpaper.px || !taskbar.px || !menu.px)
+    if (!wallpaper.px || !backdrop.px || !taskbar.px || !menu.px)
         panic("Not enough memory for the desktop");
     menu_x = 2;
     menu_y = sh - TASKBAR_H - menu.h + 1;
+    settings_apply_theme();
     render_wallpaper();
     render_taskbar();
     wm_screen_lost();
@@ -923,9 +1330,10 @@ void wm_run(void)
             last_clock = now;
             struct rtc_time tm;
             rtc_read(&tm);
-            if (tm.minute != clock_minute)
+            if ((g_set.clock_seconds ? tm.second : tm.minute) != clock_minute)
                 render_taskbar();
         }
+        net_poll();
         proc_reap();
         wm_present();
         sched_idle(busy);          /* let programs run, or sleep until something happens */

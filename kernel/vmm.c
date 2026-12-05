@@ -6,6 +6,7 @@
  *   0x30000000 - 1 GiB   kernel heap, mapped on demand
  *   0x40000000 - 3 GiB   user programs (one address space each)
  *   0xD0000000 -         the framebuffer, wherever the card put it
+ *   0xE0000000 - +16 MiB device registers (PCI memory BARs)
  *
  * Kernel page tables are created up front and shared by every address
  * space, so a program's page directory is a copy of the kernel's with
@@ -62,6 +63,8 @@ void vmm_init(uint32_t fb_addr, uint32_t fb_size)
      * spaces share them */
     for (uint32_t a = HEAP_START; a < HEAP_LIMIT; a += 4u << 20)
         (void)table_for(a);
+    for (uint32_t a = MMIO_VIRT; a < MMIO_VIRT + MMIO_SIZE; a += 4u << 20)
+        (void)table_for(a);
 
     __asm__ volatile ("mov %0, %%cr3" : : "r"(page_dir) : "memory");
     uint32_t cr0;
@@ -73,6 +76,21 @@ void vmm_init(uint32_t fb_addr, uint32_t fb_size)
 }
 
 uint32_t vmm_identity_limit(void) { return ident_limit; }
+
+/* map a device's registers, uncached; returns the virtual address */
+void *vmm_map_mmio(uint32_t phys, uint32_t size)
+{
+    static uint32_t next = MMIO_VIRT;
+    uint32_t start = phys & ~0xFFFu;
+    uint32_t pages = (size + (phys - start) + PAGE_SIZE - 1) / PAGE_SIZE;
+    if (next + pages * PAGE_SIZE > MMIO_VIRT + MMIO_SIZE)
+        return NULL;
+    uint32_t virt = next;
+    for (uint32_t i = 0; i < pages; i++)
+        vmm_map(virt + i * PAGE_SIZE, start + i * PAGE_SIZE, PG_WRITE | PG_NOCACHE | PG_WRITETHROUGH);
+    next += pages * PAGE_SIZE;
+    return (void *)(virt + (phys - start));
+}
 uint32_t vmm_fb_virt(void) { return fb_virt; }
 uint32_t vmm_kernel_space(void) { return (uint32_t)page_dir; }
 

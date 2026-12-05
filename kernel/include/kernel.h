@@ -10,7 +10,7 @@
 struct fs_info;
 
 #define OS_NAME    "Kestrel"
-#define OS_VERSION "0.4"
+#define OS_VERSION "0.5"
 
 /* ------------------------------------------------------------------ */
 /* Boot info written by stage 2 at 0x5000                              */
@@ -46,6 +46,16 @@ static inline void outb(uint16_t port, uint8_t v) { __asm__ volatile ("outb %0, 
 static inline uint8_t inb(uint16_t port) { uint8_t v; __asm__ volatile ("inb %1, %0" : "=a"(v) : "Nd"(port)); return v; }
 static inline void outw(uint16_t port, uint16_t v) { __asm__ volatile ("outw %0, %1" : : "a"(v), "Nd"(port)); }
 static inline uint16_t inw(uint16_t port) { uint16_t v; __asm__ volatile ("inw %1, %0" : "=a"(v) : "Nd"(port)); return v; }
+static inline void outl(uint16_t port, uint32_t v) { __asm__ volatile ("outl %0, %1" : : "a"(v), "Nd"(port)); }
+static inline uint32_t inl(uint16_t port) { uint32_t v; __asm__ volatile ("inl %1, %0" : "=a"(v) : "Nd"(port)); return v; }
+/* a * b / c with a 64-bit middle step (the quotient must fit in 32 bits) */
+static inline uint32_t muldiv(uint32_t a, uint32_t b, uint32_t c)
+{
+    uint32_t q, r;
+    __asm__ ("mull %3\n\tdivl %4" : "=a"(q), "=&d"(r) : "a"(a), "r"(b), "r"(c) : "cc");
+    (void)r;
+    return q;
+}
 static inline void io_wait(void) { outb(0x80, 0); }
 static inline void cli(void) { __asm__ volatile ("cli" ::: "memory"); }
 static inline void sti(void) { __asm__ volatile ("sti" ::: "memory"); }
@@ -66,6 +76,9 @@ void memset32(uint32_t *d, uint32_t v, size_t count);
 size_t strlen(const char *s);
 int strcmp(const char *a, const char *b);
 int strncmp(const char *a, const char *b, size_t n);
+char *strrchr(const char *s, int c);
+char *strstr(const char *h, const char *n);
+char *strcat(char *d, const char *s);
 char *strcpy(char *d, const char *s);
 char *strncpy(char *d, const char *s, size_t n);
 char *strchr(const char *s, int c);
@@ -163,9 +176,31 @@ uint32_t pmm_mem_top(void);
 #define USER_BASE  0x40000000u
 #define USER_TOP   0xC0000000u
 #define FB_VIRT    0xD0000000u
+#define MMIO_VIRT  0xE0000000u
+#define MMIO_SIZE  (16u << 20)
 void vmm_init(uint32_t fb_addr, uint32_t fb_size);
 void vmm_map(uint32_t virt, uint32_t phys, uint32_t flags);
 uint32_t vmm_identity_limit(void);
+void *vmm_map_mmio(uint32_t phys, uint32_t size);
+
+/* pci.c - the PCI bus */
+struct pci_dev {
+    uint8_t bus, dev, fn;
+    uint16_t vendor, device;
+    uint8_t cls, subcls, progif, irq;
+    uint32_t bar[6];
+};
+void pci_init(void);
+int pci_count(void);
+struct pci_dev *pci_get(int i);
+struct pci_dev *pci_find_class(uint8_t cls, uint8_t subcls, int nth);
+uint32_t pci_read(struct pci_dev *d, uint8_t off);
+void pci_write(struct pci_dev *d, uint8_t off, uint32_t v);
+uint16_t pci_read16(struct pci_dev *d, uint8_t off);
+void pci_write16(struct pci_dev *d, uint8_t off, uint16_t v);
+void pci_enable(struct pci_dev *d, bool mmio, bool io, bool master);
+uint32_t pci_bar_addr(struct pci_dev *d, int i, bool *is_io);
+const char *pci_class_name(uint8_t cls, uint8_t sub);
 uint32_t vmm_fb_virt(void);
 uint32_t vmm_kernel_space(void);
 void vmm_switch(uint32_t pd);
@@ -213,8 +248,10 @@ static inline bool rect_has(rect_t r, int x, int y)
 #define COL_SHADOW  0x86837Eu
 #define COL_DARK    0x2A2826u
 #define COL_ACCENT  0xE07A2Eu
-#define COL_NAVY    0x1B2F5Eu
-#define COL_SKY     0x4B86C7u
+/* title bar and selection colors come from the current theme */
+extern uint32_t g_col_navy, g_col_sky;
+#define COL_NAVY    g_col_navy
+#define COL_SKY     g_col_sky
 
 surface_t gfx_alloc(int w, int h);
 void gfx_free(surface_t *s);
@@ -272,14 +309,20 @@ struct window {
     surface_t surf;                /* the whole window, frame included */
     surface_t client;              /* view of the client area inside surf */
     bool minimized, closing;
+    bool resizable, maximized;
+    int min_cw, min_ch;            /* smallest client size when resizable */
+    int rx, ry, rw, rh;            /* where to go back to after maximize */
     uint32_t id;
     void *app;
+    /* the client area changed size; old is the previous client (still valid) */
+    void (*on_resize)(window_t *w, surface_t *old);
     void (*on_key)(window_t *w, int key);
     void (*on_mouse)(window_t *w, int x, int y, int event, int buttons);
     void (*on_tick)(window_t *w, uint32_t now_ms);
     void (*on_close)(window_t *w);
 };
-enum { APP_TERMINAL, APP_FILES, APP_NOTEPAD, APP_SKETCH, APP_PROGRAMS, APP_ABOUT };
+enum { APP_TERMINAL, APP_FILES, APP_NOTEPAD, APP_SKETCH, APP_PROGRAMS, APP_ABOUT,
+       APP_SETTINGS, APP_CALC, APP_SOLITAIRE, APP_WEB, APP_MEDIA };
 void wm_init(void);
 void wm_run(void) __attribute__((noreturn));
 window_t *wm_create(const char *title, int client_w, int client_h);
@@ -296,6 +339,58 @@ void wm_set_title(window_t *w, const char *title);
 void wm_move(window_t *w, int x, int y);
 void wm_center(window_t *w);
 void wm_screen_lost(void);
+void wm_set_resizable(window_t *w, int min_cw, int min_ch);
+void wm_resize(window_t *w, int cw, int ch);
+void wm_settings_changed(void);    /* theme, wallpaper or clock style changed */
+void wm_launch_program(const char *path);
+
+/* settings.c - preferences, kept in /System/Settings.ini */
+enum { WALL_GRADIENT, WALL_SOLID, WALL_CHECKS, WALL_PICTURE };
+struct settings {
+    int wall_style;
+    uint32_t wall_color;
+    char wall_picture[128];
+    int theme;
+    bool clock24, clock_seconds;
+    int mouse_speed;               /* 1 (slow) .. 5 (fast) */
+    int dbl_ms;                    /* double-click time */
+    int volume;                    /* 0 .. 100 */
+    bool sounds;                   /* system sounds */
+    char home_page[128];
+};
+extern struct settings g_set;
+struct theme { const char *name; uint32_t title1, title2; };
+extern const struct theme themes[];
+extern const int ntheme;
+void settings_load(void);
+void settings_save(void);
+void settings_apply_theme(void);
+void settings_open(void);
+
+/* sound.c - sound cards, the mixer and system sounds */
+enum { SND_STARTUP, SND_SHUTDOWN, SND_ERROR, SND_DING, SND_CLICK, SND_TEST, SND_DONE };
+enum { WAVE_SQUARE, WAVE_SINE, WAVE_TRIANGLE, WAVE_SAW, WAVE_NOISE };
+void sound_init(void);
+const char *sound_device(void);
+bool sound_has_card(void);
+void sound_poll(void);                         /* keeps the card fed; called often */
+void sound_event(int which);
+void sound_note(int freq, int ms, int wave, int vol, int delay_ms);
+int sound_play_pcm(const int16_t *samples, uint32_t frames, int rate, int channels, bool owned);
+void sound_stop_pcm(int id);
+bool sound_pcm_playing(int id);
+uint32_t sound_pcm_position(int id);           /* frames played so far */
+int sound_play_wav(const void *data, uint32_t size, const char **why);
+int16_t *wav_decode(const void *data, uint32_t size, uint32_t *frames, int *rate, int *channels, const char **why);
+void sound_stop_all(void);
+void sound_farewell(void);
+
+/* web.c, media.c */
+void web_open(const char *url);
+void media_open(const char *path);
+
+/* image.c */
+bool bmp_decode(const void *data, uint32_t size, surface_t *out, const char **why);
 
 /* term.c - a terminal in a window */
 typedef struct term term_t;
@@ -312,6 +407,8 @@ struct term {
     char cwd[256];
     int fg_pid;                    /* program that owns the keyboard, 0 = shell */
     bool has_shell;
+    void (*job)(term_t *t, bool cancel);   /* a command still at work (ping, wget) */
+    void *job_data;
 };
 extern term_t *g_term_out;
 term_t *term_open(bool start_shell);
@@ -330,7 +427,7 @@ void shell_prompt(term_t *t);
 #define EVQ 64
 enum { P_FREE, P_READY, P_RUNNING, P_BLOCKED, P_ZOMBIE };
 enum { W_NONE, W_SLEEP, W_STDIN, W_EVENT };
-enum { EV_KEY = 1, EV_MOUSE_DOWN, EV_MOUSE_UP, EV_MOUSE_MOVE, EV_CLOSE };
+enum { EV_KEY = 1, EV_MOUSE_DOWN, EV_MOUSE_UP, EV_MOUSE_MOVE, EV_CLOSE, EV_RESIZE, EV_MOUSE_DBL };
 struct uevent { int32_t type, x, y, key, buttons; uint32_t win; };
 struct ublit { int32_t x, y, w, h, stride; uint32_t pixels; };
 struct proc {
@@ -351,6 +448,7 @@ struct proc {
     int exit_code;
     char exit_msg[120];
     uint32_t cpu_ticks;
+    uint8_t fpu[512 + 16];         /* saved FPU/SSE registers */
 };
 extern struct proc procs[MAXPROC];
 extern struct proc *current;
@@ -375,7 +473,8 @@ enum {
     SYS_EXIT, SYS_WRITE, SYS_READ, SYS_SLEEP, SYS_TIME, SYS_GETPID, SYS_SBRK,
     SYS_READFILE, SYS_WRITEFILE, SYS_WIN_CREATE, SYS_WIN_CLOSE, SYS_WIN_FILL,
     SYS_WIN_TEXT, SYS_WIN_BLIT, SYS_WIN_EVENT, SYS_WIN_TITLE, SYS_RANDOM,
-    SYS_DATE, SYS_FONT, SYS_YIELD
+    SYS_DATE, SYS_FONT, SYS_YIELD, SYS_WIN_RESIZABLE, SYS_WIN_SIZE,
+    SYS_SOUND, SYS_PLAYFILE, SYS_NET, SYS_SETTINGS
 };
 void syscall_dispatch(struct regs *r);
 
@@ -430,6 +529,10 @@ void rtc_read(struct rtc_time *t);
 
 /* cpu.c */
 void cpu_identify(char vendor[13], char brand[49], uint32_t *features_edx);
+void fpu_init(void);
+void fpu_save(uint8_t *raw);                  /* raw: 528 bytes, any alignment */
+void fpu_restore(uint8_t *raw);
+void fpu_reset_state(uint8_t *raw);
 
 /* kmain.c globals */
 extern struct bootinfo g_boot;

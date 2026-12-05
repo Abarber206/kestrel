@@ -103,3 +103,25 @@ int atoi(const char *s)
         v = v * 10 + (*s++ - '0');
     return v * sign;
 }
+
+char *strrchr(const char *s, int c)
+{
+    const char *last = NULL;
+    for (; *s; s++) if (*s == (char)c) last = s;
+    return c ? (char *)last : (char *)s;
+}
+
+char *strstr(const char *h, const char *n)
+{
+    size_t nl = strlen(n);
+    if (!nl) return (char *)h;
+    for (; *h; h++)
+        if (*h == *n && !strncmp(h, n, nl)) return (char *)h;
+    return NULL;
+}
+
+char *strcat(char *d, const char *s)
+{
+    strcpy(d + strlen(d), s);
+    return d;
+}

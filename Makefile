@@ -12,8 +12,9 @@ CFLAGS := -m32 -march=i686 -std=gnu11 -O2 -Wall -Wextra -Wno-unused-parameter \
 LDFLAGS := -m elf_i386 -T kernel/linker.ld -nostdlib -z noexecstack --no-warn-rwx-segments
 
 # user programs (they go in /Programs on the disk)
-PROGS   := hello guess primes bounce clock life oops
-PCFLAGS := $(filter-out -Ikernel/include,$(CFLAGS)) -Iprograms/lib
+PROGS   := hello guess primes bounce clock life oops calc solitaire
+# programs may use floating point (the kernel saves their FPU registers)
+PCFLAGS := $(filter-out -Ikernel/include -mgeneral-regs-only,$(CFLAGS)) -Iprograms/lib
 PLIB    := build/prog/crt0.o build/prog/libc.o build/prog/gfx.o
 PELF    := $(patsubst %,build/programs/%.elf,$(PROGS))
 PSRC    := $(patsubst %,programs/%.c,$(PROGS))
@@ -74,7 +75,7 @@ build/programs/%.elf: build/prog/%.o $(PLIB) programs/user.ld | build/programs
 	    -o $@ build/prog/crt0.o $< build/prog/libc.o build/prog/gfx.o
 	$(OBJCOPY) --strip-all $@
 
-build/kestrel.img: build/mbr.bin build/stage2.bin build/kernel.bin tools/mkimage.py $(PELF) $(PSRC)
+build/kestrel.img: build/mbr.bin build/stage2.bin build/kernel.bin tools/mkimage.py tools/music.py tools/webpages.py $(PELF) $(PSRC)
 	python3 tools/mkimage.py build/mbr.bin build/stage2.bin build/kernel.bin $@ $(PELF) $(PSRC) programs/lib/kestrel.h
 
 run: build/kestrel.img
@@ -96,13 +97,15 @@ web: build/kestrel.img web/index.html
 	cp $(V86_BUILD)/libv86.js $(V86_BUILD)/v86.wasm build/web/
 	cp $(V86_BIOS)/seabios.bin $(V86_BIOS)/vgabios.bin build/web/
 	cp ../v86pkg/node_modules/v86/LICENSE build/web/V86-LICENSE.txt
+	mkdir -p build/web/web
+	cp -r web/site/* build/web/web/
 
 .PHONY: web
 
 # GitHub Pages copy of the browser version
 pages: web
 	mkdir -p docs
-	cp build/web/* docs/
+	cp -r build/web/* docs/
 	touch docs/.nojekyll
 
 .PHONY: pages

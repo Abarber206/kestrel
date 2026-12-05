@@ -208,5 +208,6 @@ void dialog_confirm(window_t *owner, const char *title, const char *msg, dialog_
 
 void dialog_alert(const char *title, const char *msg)
 {
+    sound_event(SND_DING);
     open_dialog(KIND_ALERT, NULL, title, msg, NULL, NULL);
 }

@@ -87,6 +87,10 @@ void schedule(void)
     next->state = P_RUNNING;
     if (next != &procs[0])
         last_user = (int)(next - procs);
+    if (prev != &procs[0])
+        fpu_save(prev->fpu);                    /* the desktop never uses the FPU */
+    if (next != &procs[0])
+        fpu_restore(next->fpu);
     current = next;
     tss_set_kernel_stack(next->kstack ? (uint32_t)next->kstack + KSTACK_SIZE : 0);
     vmm_switch(next->pagedir);
@@ -263,6 +267,7 @@ int proc_spawn(const char *path, int argc, char **argv, term_t *term, const char
     p->kstack = kstack;
     p->brk = p->brk_base = brk;
     p->term = term;
+    fpu_reset_state(p->fpu);
     const char *base = path;
     for (const char *q = path; *q; q++) if (*q == '/') base = q + 1;
     strncpy(p->name, base, sizeof p->name - 1);

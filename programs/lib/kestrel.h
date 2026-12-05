@@ -13,7 +13,8 @@ enum {
     SYS_EXIT, SYS_WRITE, SYS_READ, SYS_SLEEP, SYS_TIME, SYS_GETPID, SYS_SBRK,
     SYS_READFILE, SYS_WRITEFILE, SYS_WIN_CREATE, SYS_WIN_CLOSE, SYS_WIN_FILL,
     SYS_WIN_TEXT, SYS_WIN_BLIT, SYS_WIN_EVENT, SYS_WIN_TITLE, SYS_RANDOM,
-    SYS_DATE, SYS_FONT, SYS_YIELD
+    SYS_DATE, SYS_FONT, SYS_YIELD, SYS_WIN_RESIZABLE, SYS_WIN_SIZE,
+    SYS_SOUND, SYS_PLAYFILE, SYS_NET, SYS_SETTINGS
 };
 
 static inline int syscall5(int n, uint32_t a, uint32_t b, uint32_t c, uint32_t d, uint32_t e)
@@ -67,7 +68,8 @@ void *calloc(size_t n, size_t size);
 void free(void *p);
 
 /* ---- windows ---- */
-enum { EV_KEY = 1, EV_MOUSE_DOWN, EV_MOUSE_UP, EV_MOUSE_MOVE, EV_CLOSE };
+enum { EV_KEY = 1, EV_MOUSE_DOWN, EV_MOUSE_UP, EV_MOUSE_MOVE, EV_CLOSE, EV_RESIZE, EV_MOUSE_DBL };
+/* EV_RESIZE: x, y = the new size. EV_MOUSE_DBL comes after the second EV_MOUSE_DOWN. */
 enum {
     KEY_UP = 0x100, KEY_DOWN, KEY_LEFT, KEY_RIGHT, KEY_HOME, KEY_END, KEY_PGUP, KEY_PGDN, KEY_DEL,
     KEY_F1, KEY_F2, KEY_F3, KEY_F4, KEY_F5, KEY_F6, KEY_F7, KEY_F8, KEY_F9, KEY_F10
@@ -78,9 +80,17 @@ int win_create(const char *title, int w, int h);          /* returns a window id
 void win_close(int win);
 void win_title(int win, const char *title);
 int win_event(struct event *ev, int timeout_ms);          /* 1 = event; 0 = timed out. -1 waits forever */
+int win_resizable(int win, int min_w, int min_h);         /* let the user resize it (EV_RESIZE) */
+void win_size(int win, int *w, int *h);
 
 typedef struct { uint32_t *px; int w, h; } canvas_t;      /* pixels are 0xRRGGBB */
 canvas_t *canvas_new(int w, int h);
+void canvas_free(canvas_t *c);
+canvas_t *canvas_resize(canvas_t *c, int w, int h);      /* keeps nothing; returns the new canvas */
+void cv_blit(canvas_t *dst, int dx, int dy, const canvas_t *src, int sx, int sy, int w, int h);
+void cv_text_big(canvas_t *c, int x, int y, const char *s, uint32_t color, int scale);
+void cv_bevel(canvas_t *c, int x, int y, int w, int h, bool raised);   /* 3D edge, like buttons */
+void cv_button(canvas_t *c, int x, int y, int w, int h, const char *label, uint32_t text, bool pressed);
 void win_show(int win, const canvas_t *c);
 void win_show_rect(int win, const canvas_t *c, int x, int y, int w, int h);
 void cv_fill(canvas_t *c, int x, int y, int w, int h, uint32_t color);
@@ -93,6 +103,15 @@ void cv_ring(canvas_t *c, int cx, int cy, int r, uint32_t color);
 void cv_rect(canvas_t *c, int x, int y, int w, int h, uint32_t color);
 void cv_text(canvas_t *c, int x, int y, const char *s, uint32_t color);   /* 8x16 font */
 void cv_text_center(canvas_t *c, int y, const char *s, uint32_t color);
+
+/* ---- sound ---- */
+enum { WAVE_SQUARE, WAVE_SINE, WAVE_TRIANGLE, WAVE_SAW, WAVE_NOISE };
+enum { SND_STARTUP, SND_SHUTDOWN, SND_ERROR, SND_DING, SND_CLICK, SND_TEST, SND_DONE };
+/* play a note: frequency in Hz, length in ms, volume 0-100, starting delay ms from now */
+void play_note(int freq, int ms, int wave, int volume, int delay_ms);
+void system_sound(int which);
+int play_file(const char *path);                          /* a .wav file; returns 0 on success */
+void stop_sounds(void);
 
 /* integer trigonometry: sin/cos of degrees, scaled by 1024 */
 int isin(int deg);

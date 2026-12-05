@@ -55,3 +55,56 @@ void cpu_identify(char vendor[13], char brand[49], uint32_t *features)
         if (s != brand) memmove(brand, s, strlen(s) + 1);
     }
 }
+
+/* ------------------------------------------------------------------ */
+/* the floating-point unit                                             */
+/*                                                                     */
+/* The kernel never touches FPU registers (it's built with             */
+/* -mgeneral-regs-only), so only programs use them. When the scheduler */
+/* leaves a program it saves that program's FPU state, and restores it */
+/* when the program runs again.                                        */
+/* ------------------------------------------------------------------ */
+static bool use_fxsr;
+static uint8_t fpu_clean_raw[512 + 16];
+
+static uint8_t *align16(uint8_t *p) { return (uint8_t *)(((uintptr_t)p + 15) & ~(uintptr_t)15); }
+
+void fpu_init(void)
+{
+    uint32_t features = 0;
+    char v[13], b[49];
+    cpu_identify(v, b, &features);
+    uint32_t cr0, cr4;
+    __asm__ volatile ("mov %%cr0, %0" : "=r"(cr0));
+    cr0 &= ~(1u << 2 | 1u << 3);           /* EM off (use the real FPU), TS off */
+    cr0 |= 1u << 1 | 1u << 5;              /* MP, NE: report FPU errors as exceptions */
+    __asm__ volatile ("mov %0, %%cr0" : : "r"(cr0));
+    use_fxsr = (features & (1u << 24)) != 0;
+    if (use_fxsr) {
+        __asm__ volatile ("mov %%cr4, %0" : "=r"(cr4));
+        cr4 |= 1u << 9;                    /* OSFXSR */
+        if (features & (1u << 25)) cr4 |= 1u << 10;   /* OSXMMEXCPT */
+        __asm__ volatile ("mov %0, %%cr4" : : "r"(cr4));
+    }
+    __asm__ volatile ("fninit");
+    fpu_save(fpu_clean_raw);
+}
+
+void fpu_save(uint8_t *raw)
+{
+    uint8_t *p = align16(raw);
+    if (use_fxsr) __asm__ volatile ("fxsave (%0)" : : "r"(p) : "memory");
+    else __asm__ volatile ("fnsave (%0); frstor (%0)" : : "r"(p) : "memory");
+}
+
+void fpu_restore(uint8_t *raw)
+{
+    uint8_t *p = align16(raw);
+    if (use_fxsr) __asm__ volatile ("fxrstor (%0)" : : "r"(p) : "memory");
+    else __asm__ volatile ("frstor (%0)" : : "r"(p) : "memory");
+}
+
+void fpu_reset_state(uint8_t *raw)
+{
+    memcpy(align16(raw), align16(fpu_clean_raw), 512);
+}

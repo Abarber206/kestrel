@@ -1,5 +1,5 @@
 /* Kestrel OS - kernel main */
-#include "kernel.h"
+#include "net.h"
 
 struct bootinfo g_boot;
 struct e820_entry g_mmap[64];
@@ -41,12 +41,18 @@ void kmain(struct bootinfo *bi)
     vmm_init(g_boot.fb_addr, g_boot.fb_pitch * g_boot.fb_height);
     heap_init();
     sched_init();
+    fpu_init();
     fb_init(&g_boot);
     timer_init(100);
     keyboard_init();
     mouse_init();
+    pci_init();
     bool have_disk = disk_init();
     bool have_fs = have_disk && fs_mount();
+    if (have_fs)
+        settings_load();
+    sound_init();
+    net_init();
     wm_init();
 
     term_t *t = term_open(false);
@@ -69,11 +75,23 @@ void kmain(struct bootinfo *bi)
         ksnprintf(msg, sizeof msg, "File system: FAT32 \"%s\", %u MB free", fs_label(), fs_free_kb() / 1024);
         ok(msg);
     }
+    ksnprintf(msg, sizeof msg, "PCI: %d devices", pci_count());
+    ok(msg);
+    ksnprintf(msg, sizeof msg, "Sound: %s", sound_device());
+    ok(msg);
+    {
+        struct net_status ns;
+        net_get_status(&ns);
+        if (ns.card) ksnprintf(msg, sizeof msg, "Network: %s (getting an address...)", ns.card_name);
+        else ksnprintf(msg, sizeof msg, "Network: no supported card (type 'pci' to see devices)");
+        ok(msg);
+    }
     ok("Window manager running");
     kprintf("\n");
     shell_start(t);
 
     sti();
+    sound_event(SND_STARTUP);
     klog("boot complete\n");
     wm_run();
 }
