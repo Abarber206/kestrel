@@ -10,7 +10,7 @@
 struct fs_info;
 
 #define OS_NAME    "Kestrel"
-#define OS_VERSION "0.5"
+#define OS_VERSION "0.6"
 
 /* ------------------------------------------------------------------ */
 /* Boot info written by stage 2 at 0x5000                              */

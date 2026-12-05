@@ -200,7 +200,8 @@ void url_resolve(const char *base, const char *rel, char *out)
         ksnprintf(out, 512, "%s%s", scheme_end ? b : "http:", rel);
         return;
     }
-    if (rel[0] == '#' || !rel[0]) { ksnprintf(out, 512, "%s", b); return; }
+    if (!rel[0]) { ksnprintf(out, 512, "%s", b); return; }
+    if (rel[0] == '#') { ksnprintf(out, 512, "%s%s", b, rel); return; }
     if (rel[0] == '?') {
         char *q = strchr(b, '?');
         if (q) *q = 0;

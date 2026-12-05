@@ -33,6 +33,7 @@ static struct {
     char *src;                     /* page source, NUL-terminated */
     uint32_t src_len;
     bool plain;                    /* show as plain text */
+    bool secure;                   /* came over a checked TLS connection */
     char title[64];
     /* layout */
     struct run *runs;
@@ -43,6 +44,8 @@ static struct {
     int nlinks;
     struct form forms[32];
     int nforms;
+    struct { uint32_t id; int y; } anchors[400];   /* id="..." positions, for #links */
+    int nanchors;
     int doc_h, scroll;
     int width;                     /* laid out for this width */
     /* input */
@@ -211,6 +214,8 @@ static struct {
     int bold, link, gray, pre, center, scale, skip, list_depth;
     int list_kind[8], list_num[8];
     int form;
+    char hide_tag[16];                 /* inside an element the page marked hidden */
+    int hide_depth;
     bool space_pending, line_empty;
     int line_start_run;
     char word[256];
@@ -303,7 +308,7 @@ static void flush_word(void)
 
 static void put_char(unsigned char c)
 {
-    if (L.skip) return;
+    if (L.skip || L.hide_depth) return;
     if (L.pre) {
         if (c == '\n') { flush_word(); new_line(); return; }
         if (c == '\t') { for (int i = 0; i < 4; i++) put_char(' '); return; }
@@ -413,6 +418,40 @@ static void handle_tag(const char *tag, int len)
         return;
     }
     if (L.skip) return;
+
+    /* elements the page hides (hidden, display:none) stay hidden */
+    static const char *const voids[] = { "br", "img", "input", "hr", "meta", "link", "wbr", "col", "source", NULL };
+    bool is_void = false;
+    for (int i = 0; voids[i]; i++) if (!strcmp(name, voids[i])) is_void = true;
+    if (L.hide_depth) {
+        if (!is_void && !strcmp(name, L.hide_tag)) L.hide_depth += close ? -1 : 1;
+        return;
+    }
+    if (!close) {
+        bool hidden = false;
+        attr(tag, "hidden", buf, 8);
+        if (buf[0] || strstr(tag, " hidden") || strstr(tag, " HIDDEN")) {
+            /* attr() can't tell an empty value from no attribute: look for the word itself */
+            const char *h = strstr(tag, " hidden");
+            if (h && (h[7] == 0 || h[7] == ' ' || h[7] == '=' || h[7] == '/' || h[7] == '>')) hidden = true;
+        }
+        attr(tag, "style", buf, sizeof buf);
+        if (strstr(buf, "display:none") || strstr(buf, "display: none")) hidden = true;
+        attr(tag, "aria-hidden", buf, 8);
+        if (!strcmp(buf, "true") && strcmp(name, "a") && strcmp(name, "span")) hidden = true;
+        if (hidden && !is_void) {
+            strcpy(L.hide_tag, name);
+            L.hide_depth = 1;
+            return;
+        }
+        attr(tag, "id", buf, 96);
+        if (!buf[0] && !strcmp(name, "a")) attr(tag, "name", buf, 96);
+        if (buf[0] && wb.nanchors < 400) {
+            wb.anchors[wb.nanchors].id = pool_add(buf, (uint32_t)strlen(buf));
+            wb.anchors[wb.nanchors].y = L.y;
+            wb.nanchors++;
+        }
+    }
 
     if (name[0] == 'h' && name[1] >= '1' && name[1] <= '6' && !name[2]) {
         flush_word();
@@ -600,6 +639,7 @@ static void layout(void)
     wb.pool_len = 1;                   /* offset 0 means "none" */
     wb.nlinks = 0;
     wb.nforms = 0;
+    wb.nanchors = 0;
     memset(&L, 0, sizeof L);
     L.left = 8;
     L.right = pr.w - 8;
@@ -737,6 +777,17 @@ static void draw_toolbar(void)
     rect_t a = addr_rect();
     gfx_fill(c, a.x, a.y, a.w, a.h, 0xFFFFFF);
     gfx_bevel(c, a.x, a.y, a.w, a.h, false);
+    if (wb.secure && !wb.addr_focus) {             /* a padlock: this page came over checked TLS */
+        int lx = a.x + 5, ly = a.y + 5;
+        gfx_fill(c, lx + 2, ly, 6, 2, 0x8A6A10);
+        gfx_vline(c, lx + 1, ly + 1, 5, 0x8A6A10);
+        gfx_vline(c, lx + 8, ly + 1, 5, 0x8A6A10);
+        gfx_fill(c, lx, ly + 6, 10, 8, 0xD8A820);
+        gfx_bevel(c, lx, ly + 6, 10, 8, true);
+        gfx_fill(c, lx + 4, ly + 8, 2, 4, 0x5A4008);
+        a.x += 14;
+        a.w -= 14;
+    }
     int maxc = (a.w - 10) / 8;
     const char *shown = wb.addr;
     if (wb.addr_len > maxc) shown = wb.addr + wb.addr_len - maxc;
@@ -856,6 +907,7 @@ static void save_download(struct http_req *r)
 
 static void load_local(const char *u)
 {
+    wb.secure = false;
     char path[256];
     const char *p = istarts(u, "file://") ? u + 7 : istarts(u, "file:") ? u + 5 : u;
     fs_join("/", p, path);
@@ -931,12 +983,21 @@ static void navigate(const char *u, bool remember)
 static void finish_load(void)
 {
     struct http_req *r = wb.req;
+    wb.secure = false;
     if (r->state == HTTP_FAILED) {
-        char m[400];
-        ksnprintf(m, sizeof m, "Kestrel Web couldn't open <b>%s</b>: %s.<p>In the browser version Kestrel can only "
-                  "reach sites that allow it (its own site and a few others). On a real PC with an Ethernet cable it can "
-                  "open any site that still offers plain http://.", r->url, r->error);
-        show_message("Couldn't open the page", m);
+        char m[600];
+        if (!strncmp(r->error, "couldn't connect securely", 25)) {
+            ksnprintf(m, sizeof m, "Kestrel Web couldn't make a secure connection to <b>%s</b>: %s."
+                      "<p>Before showing a secure (https) page, Kestrel checks the site's certificate: that it's for this "
+                      "site, still valid, and signed by an authority Kestrel trusts. If the date is the problem, check "
+                      "this computer's clock in its setup screen.", r->host, r->error + 27);
+            show_message("Not a safe connection", m);
+        } else {
+            ksnprintf(m, sizeof m, "Kestrel Web couldn't open <b>%s</b>: %s.<p>In the browser version Kestrel can only "
+                      "reach sites that allow it (its own site and a few others). On a real PC with an Ethernet cable it "
+                      "can open most sites, secure or not.", r->url, r->error);
+            show_message("Couldn't open the page", m);
+        }
         set_status("Failed");
     } else {
         strcpy(wb.url, r->url);                    /* after redirects */
@@ -963,11 +1024,15 @@ static void finish_load(void)
         if (html || text) {
             char *src = (char *)r->body;
             r->body = NULL;
+            wb.secure = r->secure;
             show_source(src, r->body_len, !html);
-            char s[80];
+            char s[128];
             char size[24];
             fs_format_size(r->body_len, size, sizeof size);
-            ksnprintf(s, sizeof s, "Done (%s)%s", size, r->status >= 400 ? " - the server reported an error" : "");
+            ksnprintf(s, sizeof s, "Done (%s)%s%s%s", size,
+                      r->status >= 400 ? " - the server reported an error" : "",
+                      r->secure ? "  |  Secure: " : r->via_browser ? "  |  fetched by your browser" : "",
+                      r->secure ? r->tls_info : "");
             set_status(s);
         } else {
             save_download(r);
@@ -1029,6 +1094,8 @@ static void form_done(window_t *w, bool ok, const char *text)
     navigate(url, true);
 }
 
+static bool scroll_to_fragment(const char *url);
+
 static void follow(int li)
 {
     struct link *l = &wb.links[li];
@@ -1037,7 +1104,28 @@ static void follow(int li)
         dialog_prompt(wb.w, "Kestrel Web", "Type your text and press OK:", "", form_done);
         return;
     }
+    if (scroll_to_fragment(wb.pool + l->url)) return;
     navigate(wb.pool + l->url, true);
+}
+
+/* "#section" on the page we're showing: scroll to it */
+static bool scroll_to_fragment(const char *url)
+{
+    const char *hash = strchr(url, '#');
+    if (!hash || !hash[1]) return false;
+    size_t base = (size_t)(hash - url);
+    const char *cur = wb.url, *ch = strchr(cur, '#');
+    size_t cur_base = ch ? (size_t)(ch - cur) : strlen(cur);
+    if (base != cur_base || strncmp(url, cur, base)) return false;
+    for (int i = 0; i < wb.nanchors; i++) {
+        if (!strcmp(wb.pool + wb.anchors[i].id, hash + 1)) {
+            wb.scroll = wb.anchors[i].y - 4;
+            clamp_scroll();
+            draw_page();
+            return true;
+        }
+    }
+    return true;                                     /* same page, unknown anchor: stay put */
 }
 
 static void action(int b)
