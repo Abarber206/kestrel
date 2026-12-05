@@ -298,6 +298,7 @@ void mouse_poll(void);
 bool mouse_get(struct mouse_event *ev);
 void mouse_ps2_byte(uint8_t b);
 const char *mouse_kind(void);
+void mouse_report(void);
 void keyboard_byte(uint8_t sc);
 
 /* wm.c - window manager */

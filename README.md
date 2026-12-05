@@ -45,8 +45,9 @@ programs, with windows, drawing and sound.
   characters.
 - **Real PCs**: the screen is mapped write-combining through the PAT (video
   memory is uncached otherwise, which made drawing crawl); the PS/2 mouse
-  runs at 8 counts/mm and 200 reports/s with acceleration scaled to the
-  screen size; the RTL8111/8168 driver takes newer chips (8111G and later)
+  is reset and asked for its wheel mode, so 4-byte packets from BIOS USB
+  emulation are read in step, and runs at 8 counts/mm and 200 reports/s
+  with acceleration scaled to the screen size (`mouse` shows its counters); the RTL8111/8168 driver takes newer chips (8111G and later)
   back from wake-on-LAN mode and ungates their receiver, and `net card`
   shows what the card reports.
 

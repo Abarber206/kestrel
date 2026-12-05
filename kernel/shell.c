@@ -221,6 +221,7 @@ static void cmd_pci(int argc, char **argv)
 }
 
 static void cmd_settings(int argc, char **argv) { settings_open(); }
+static void cmd_mouse(int argc, char **argv) { mouse_report(); }
 void cmd_net(int argc, char **argv);
 void cmd_ping(int argc, char **argv);
 void cmd_wget(int argc, char **argv);
@@ -453,6 +454,7 @@ static const struct command commands[] = {
     { "media",    "open the Media Player",                   cmd_media },
     { "pci",      "list the devices on the PCI bus",         cmd_pci },
     { "net",      "network card and address (also: ipconfig)", cmd_net },
+    { "mouse",    "what the mouse driver sees",              cmd_mouse },
     { "ipconfig", NULL,                                      cmd_net },
     { "ping",     "check a computer answers: ping example.com", cmd_ping },
     { "host",     "look up a name's address: host example.com", cmd_host },

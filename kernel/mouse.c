@@ -12,9 +12,12 @@
 static struct mouse_event queue[MQ];
 static volatile uint32_t qhead, qtail;
 
-static uint8_t pkt[3];
-static int pidx;
+static uint8_t pkt[4];
+static int pidx, psize = 3;           /* 4 with a wheel ("IntelliMouse" mode) */
+static uint8_t dev_id = 0xFF;
 static uint32_t last_byte_ms;
+static uint32_t n_bytes, n_packets, n_resync, n_overflow;
+static int wheel_total;
 static bool have_ps2, vmmouse;
 
 static void push(int32_t x, int32_t y, uint8_t buttons, bool absolute)
@@ -48,21 +51,29 @@ bool mouse_get(struct mouse_event *ev)
 void mouse_ps2_byte(uint8_t b)
 {
     rng_stir(b);
-    /* a packet's three bytes arrive together; after a pause, start a fresh packet
+    n_bytes++;
+    /* a packet's bytes arrive together; after a pause, start a fresh packet
      * (keeps us in step if a byte was lost, as USB-to-PS/2 emulation sometimes does) */
     uint32_t now = timer_ms();
-    if (pidx && now - last_byte_ms > 40) pidx = 0;
+    if (pidx && now - last_byte_ms > 30) { pidx = 0; n_resync++; }
     last_byte_ms = now;
-    if (pidx == 0 && !(b & 0x08))
-        return;                       /* not a first byte: resync */
+    if (pidx == 0 && !(b & 0x08)) {   /* a first byte always has bit 3 set: resync */
+        n_resync++;
+        return;
+    }
     pkt[pidx++] = b;
-    if (pidx < 3)
+    if (pidx < psize)
         return;
     pidx = 0;
-    if (vmmouse || (pkt[0] & 0xC0))   /* absolute device in charge, or overflow */
-        return;
+    n_packets++;
+    if (vmmouse) return;              /* the absolute device is in charge */
+    if (pkt[0] & 0xC0) { n_overflow++; return; }
     int dx = (int)pkt[1] - ((pkt[0] << 4) & 0x100);
     int dy = (int)pkt[2] - ((pkt[0] << 3) & 0x100);
+    if (psize == 4) {
+        int z = dev_id == 4 ? (int8_t)(pkt[3] << 4) >> 4 : (int8_t)pkt[3];
+        wheel_total += z;
+    }
     push(dx, -dy, pkt[0] & 7, false);
 }
 
@@ -176,7 +187,23 @@ void mouse_init(void)
     wait_write();
     outb(0x60, cfg);
 
-    uint8_t a1 = mouse_cmd(0xF6);     /* defaults */
+    /* Start from a clean slate: reset the mouse (it answers ACK, then AA 00 after
+     * its self-test). The BIOS's USB-to-PS/2 emulation may have been left in a
+     * mode with 4-byte packets; reading those 3 bytes at a time makes the pointer
+     * jump and stall. */
+    uint8_t a1 = mouse_cmd(0xFF);
+    for (int i = 0; i < 2 && a1 == 0xFA; i++) {
+        for (int k = 0; k < 600 && !(inb(0x64) & 1); k++)
+            for (int j = 0; j < 1000; j++) io_wait();     /* up to ~0.6 s for the self-test */
+        if (inb(0x64) & 1) (void)inb(0x60);
+    }
+    if (a1 != 0xFA) a1 = mouse_cmd(0xF6);                /* no reset? at least the defaults */
+    /* ask for the wheel ("IntelliMouse": rates 200, 100, 80), then ask what we have */
+    mouse_cmd(0xF3); mouse_cmd(200);
+    mouse_cmd(0xF3); mouse_cmd(100);
+    mouse_cmd(0xF3); mouse_cmd(80);
+    if (mouse_cmd(0xF2) == 0xFA && wait_read()) dev_id = inb(0x60);
+    psize = (dev_id == 3 || dev_id == 4) ? 4 : 3;
     /* the defaults are 4 counts per mm at 100 reports a second, which feels sluggish:
      * ask for 8 counts per mm and 200 reports a second */
     mouse_cmd(0xE8); mouse_cmd(0x03);
@@ -185,12 +212,24 @@ void mouse_init(void)
     have_ps2 = (a1 == 0xFA || a2 == 0xFA);
     for (int i = 0; i < 64 && (inb(0x64) & 1); i++)
         (void)inb(0x60);
+    pidx = 0;
 
     irq_install(12, mouse_irq);
     pic_unmask(12);
     vmmouse = vmmouse_enable();
     irq_restore(f);
-    klog("mouse: ps2=%d vmmouse=%d\n", have_ps2, vmmouse);
+    klog("mouse: ps2=%d id=%d packet=%d bytes vmmouse=%d\n", have_ps2, dev_id, psize, vmmouse);
+}
+
+/* the `mouse` command: what the mouse driver has seen */
+void mouse_report(void)
+{
+    kprintf("Mouse:    %s\n", mouse_kind());
+    if (have_ps2)
+        kprintf("PS/2:     device id %d, %d-byte packets\n", dev_id == 0xFF ? -1 : dev_id, psize);
+    kprintf("Received: %u bytes, %u packets, %u resyncs, %u overflows, wheel %d\n",
+            n_bytes, n_packets, n_resync, n_overflow, wheel_total);
+    kprintf("Speed:    %d of 5 (Settings, Mouse)\n", g_set.mouse_speed);
 }
 
 const char *mouse_kind(void)
