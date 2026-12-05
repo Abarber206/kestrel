@@ -24,7 +24,7 @@ These were made with old computers in mind:</p>
 <p>Inside a web browser, Kestrel's network goes through the browser itself, which only lets it visit
 sites that allow it. These do:</p>
 <ul>
-<li><a href="http://abarber206.github.io/kestrel/web/">Kestrel's own web site</a> (with a sound to download)</li>
+<li><a href="http://abarber206.github.io/kestrel/docs/web/">Kestrel's own web site</a> (with a sound to download)</li>
 <li><a href="https://en.wikipedia.org/api/rest_v1/page/html/Common_kestrel">Wikipedia: the common kestrel</a> - click the links to keep reading</li>
 <li><a href="https://raw.githubusercontent.com/Abarber206/kestrel/main/README.md">Kestrel's README on GitHub</a></li>
 </ul>
