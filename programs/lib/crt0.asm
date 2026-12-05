@@ -6,6 +6,11 @@ global _start
 extern main, exit
 
 _start:
+    ; FPU: round to double precision, so arithmetic matches other machines (and
+    ; JavaScript's numbers); all exceptions masked; round to nearest
+    push dword 0x027F
+    fldcw [esp]
+    add esp, 4
     mov eax, [esp]          ; argc
     lea ebx, [esp + 4]      ; argv
     push ebx

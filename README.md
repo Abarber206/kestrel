@@ -1,4 +1,4 @@
-# Kestrel OS 0.6
+# Kestrel OS 0.7
 
 A hobby operating system written from scratch for 32-bit x86 PCs, aiming
 for a late-90s desktop feel. It boots with its own bootloader into a
@@ -7,9 +7,42 @@ file browser, a text editor, a paint app, a calculator, Solitaire, a media
 player and a web browser. It saves files to a FAT32 disk, runs real programs
 from the disk side by side in protected user mode, plays sound, and talks
 to the network with its own TCP/IP stack and its own TLS, so it can open
-secure (https) web sites.
+secure (https) web sites. And it runs JavaScript: games, demos and your own
+programs, with windows, drawing and sound.
 
 **Try it in your browser:** https://abarber206.github.io/kestrel/
+
+## Milestone 7: JavaScript
+
+- **QuickJS** (`third_party/quickjs`, MIT license), Fabrice Bellard's full
+  modern JavaScript engine (ES2023: classes, modules, async/await, BigInt,
+  regular expressions, typed arrays...), runs as an ordinary Kestrel program,
+  `js`. The engine files are unchanged copies of upstream.
+- **`js`** (`programs/js.c`): a prompt (`js`), programs (`js game.js`,
+  or just the file name: the shell hands `.js` files to `js`), one-liners
+  (`js -e "..."`) and `import` between files. An event loop runs timers,
+  promises and window events, and stops when the last window closes.
+- **The Kestrel API** (`programs/js_prelude.js`, plain JavaScript over a few
+  native functions): `print`/`console.log`, `input`, `readFile`/`writeFile`,
+  `setTimeout`/`setInterval`/`requestAnimationFrame`, a `Window` class
+  (shapes, lines, polygons, text, buttons, direct `pixels` access, key and
+  mouse events, resizing), `Image`/`loadImage` for .bmp sprites with a
+  see-through colour, and `playNote("C4")`/`systemSound`/`playFile`.
+- **Examples** in `/Programs/JS`: snake, breakout, mandelbrot (click to
+  zoom), paint (saves .bmp files), sprites, clock, stars and a tune. Files
+  shows `.js` files with their own icon, runs them on double-click and has
+  an Edit button for Notepad. JavaScript is on the desktop and Start menu.
+- **A real C library for programs** (`programs/lib`), because QuickJS needs
+  one: Kestrel's own headers, a boundary-tag allocator with binned free
+  lists, `printf` with exact `%f`/`%e`/`%g`, a math library on the x87's own
+  instructions (`fsin`, `fyl2x`, `f2xm1`...) computed in 64-bit precision,
+  `setjmp`, time and string functions. Programs run with the FPU rounding to
+  double precision, so arithmetic matches other machines.
+  `make libk-test` checks it against glibc: printf matches exactly and every
+  math function is within 1 ulp on 200,000 random arguments each.
+- **Kernel**: user stacks grow on demand up to 4 MB; program windows get
+  mouse moves without a button held (for games); command lines can be 256
+  characters.
 
 ## Milestone 6: TLS, secure web sites
 
@@ -227,8 +260,14 @@ Needs `gcc` (with 32-bit support), `nasm`, `binutils`, `python3`, and
 
 Put it in `programs/`, add its name to `PROGS` in the Makefile, and `make`.
 
+Or write it in JavaScript, right inside Kestrel (see `/Programs/JS/README.txt`):
+
+    const w = new Window("Hello", 300, 200);
+    w.circle(150, 100, 50, "orange");
+    w.onkey = key => print("You pressed " + key);
+
 ## Next milestones
 
-1. JavaScript: port QuickJS, then simple scripts in Kestrel Web pages
+1. Scripts in Kestrel Web pages (a small DOM for QuickJS)
 2. USB keyboard and mouse drivers (for PCs without PS/2 emulation)
-3. A network API for programs, and more apps
+3. A network API for programs (and for JavaScript: fetch), and more apps

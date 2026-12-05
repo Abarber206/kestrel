@@ -10,7 +10,7 @@
 struct fs_info;
 
 #define OS_NAME    "Kestrel"
-#define OS_VERSION "0.6"
+#define OS_VERSION "0.7"
 
 /* ------------------------------------------------------------------ */
 /* Boot info written by stage 2 at 0x5000                              */
@@ -310,6 +310,7 @@ struct window {
     surface_t client;              /* view of the client area inside surf */
     bool minimized, closing;
     bool resizable, maximized;
+    bool hover_moves;              /* wants mouse moves with no button held (programs) */
     int min_cw, min_ch;            /* smallest client size when resizable */
     int rx, ry, rw, rh;            /* where to go back to after maximize */
     uint32_t id;
@@ -322,7 +323,7 @@ struct window {
     void (*on_close)(window_t *w);
 };
 enum { APP_TERMINAL, APP_FILES, APP_NOTEPAD, APP_SKETCH, APP_PROGRAMS, APP_ABOUT,
-       APP_SETTINGS, APP_CALC, APP_SOLITAIRE, APP_WEB, APP_MEDIA };
+       APP_SETTINGS, APP_CALC, APP_SOLITAIRE, APP_WEB, APP_MEDIA, APP_JS };
 void wm_init(void);
 void wm_run(void) __attribute__((noreturn));
 window_t *wm_create(const char *title, int client_w, int client_h);
@@ -401,7 +402,7 @@ struct term {
     uint32_t fg, bg, text_color;
     bool cur_vis;
     uint32_t last_blink;
-    char line[128];
+    char line[256];
     int len, hpos;
     int dx0, dy0, dx1, dy1;
     char cwd[256];
@@ -411,6 +412,7 @@ struct term {
     void *job_data;
 };
 extern term_t *g_term_out;
+void shell_type(term_t *t, const char *cmd);
 term_t *term_open(bool start_shell);
 void term_putc(term_t *t, char c);
 void term_write(term_t *t, const char *s);
@@ -458,6 +460,7 @@ void sched_idle(bool busy);
 void sched_tick(struct regs *r);
 bool sched_user_ready(void);
 struct proc *proc_by_pid(int pid);
+bool proc_grow_stack(uint32_t addr);
 int proc_spawn(const char *path, int argc, char **argv, term_t *term, const char **why);
 void proc_exit(int code, const char *msg) __attribute__((noreturn));
 void proc_kill(struct proc *p, const char *msg);

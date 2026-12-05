@@ -37,6 +37,8 @@ Things to try:
   - Play a tune from the Music folder in the Media Player.
   - Open Web. On a PC with an Ethernet cable, try frogfind.com.
   - In a terminal: ls, cd Documents, cat notes.txt, net, ping, wget.
+  - JavaScript! Type snake, breakout or mandelbrot in a terminal, or js for
+    a prompt. The programs are in /Programs/JS: change them in Notepad.
 
 Have fun!
 """
@@ -49,6 +51,8 @@ Milestone 2: mouse, windows, taskbar, Sketch
 Milestone 3: disk drivers, FAT32, Files, Notepad
 Milestone 4: multitasking, programs in user mode
 Milestone 5: resizable windows, Settings, Calculator, Solitaire, sound, networking, Web
+Milestone 6: TLS 1.3 and secure (https) web sites
+Milestone 7: JavaScript (QuickJS) with windows, drawing, sound and files
 """
 
 
@@ -69,6 +73,10 @@ Double-click one here, or type its name in a terminal:
   oops             crashes on purpose: only it is stopped
   calc             a calculator (also on the desktop)
   solitaire        Klondike solitaire (also on the desktop)
+  js               JavaScript: a prompt, or "js file.js" to run a program
+
+The JS folder has JavaScript programs (games, Mandelbrot, Paint...) and a
+README about writing your own.
 
 In a terminal, add & to run in the background, use "ps" to list running
 programs and "kill <pid>" to stop one. The C source of each program is in
@@ -153,7 +161,8 @@ def make_partition(path, extras):
         for name, html in webpages.PAGES.items():
             put(name, html.replace("\n", "\r\n").encode(), "::/System/Web/")
         progs = [f for f in extras if f.endswith(".elf")]
-        sources = [f for f in extras if not f.endswith(".elf")]
+        scripts = [f for f in extras if os.path.basename(os.path.dirname(f)) == "js"]   # programs/js/*
+        sources = [f for f in extras if not f.endswith(".elf") and f not in scripts]
         if progs:
             subprocess.run(["mmd", "-i", path, "::/Programs", "::/Programs/Source"], check=True, env=env)
             for f in progs:
@@ -162,6 +171,13 @@ def make_partition(path, extras):
                 data = open(f, "rb").read().replace(b"\r\n", b"\n").replace(b"\n", b"\r\n")
                 put(os.path.basename(f), data, "::/Programs/Source/")
             put("README.txt", PROGRAMS_README.replace("\n", "\r\n").encode(), "::/Programs/")
+        if scripts:
+            subprocess.run(["mmd", "-i", path, "::/Programs/JS"], check=True, env=env)
+            for f in scripts:
+                data = open(f, "rb").read().replace(b"\r\n", b"\n").replace(b"\n", b"\r\n")
+                put(os.path.basename(f), data, "::/Programs/JS/")
+            lic = os.path.join(here, "..", "third_party", "quickjs", "LICENSE")
+            put("QuickJS-LICENSE.txt", open(lic, "rb").read().replace(b"\n", b"\r\n"), "::/Programs/JS/")
     return sectors
 
 

@@ -14,8 +14,9 @@
 #include "kernel.h"
 
 #define KSTACK_SIZE (16 * 1024)
-#define USTACK_PAGES 16
+#define USTACK_PAGES 16                  /* mapped when a program starts */
 #define USTACK_TOP  0xBFFFF000u
+#define USTACK_MAX  (4u << 20)            /* the stack grows on demand up to 4 MB */
 
 struct proc procs[MAXPROC];
 struct proc *current;
@@ -196,7 +197,7 @@ static const char *load_elf(uint32_t pd, const uint8_t *img, uint32_t size, uint
         const struct elf_phdr *ph = (const void *)(img + h->phoff + i * sizeof(struct elf_phdr));
         if (ph->type != 1 || ph->memsz == 0)
             continue;
-        if (ph->vaddr < USER_BASE || ph->vaddr + ph->memsz > USTACK_TOP - USTACK_PAGES * PAGE_SIZE - PAGE_SIZE ||
+        if (ph->vaddr < USER_BASE || ph->vaddr + ph->memsz > USTACK_TOP - USTACK_MAX - PAGE_SIZE ||
             ph->vaddr + ph->memsz < ph->vaddr || ph->filesz > ph->memsz || ph->offset + ph->filesz > size)
             return "program wants memory outside its space";
         if (!map_range(pd, ph->vaddr, ph->vaddr + ph->memsz))
@@ -211,6 +212,22 @@ static const char *load_elf(uint32_t pd, const uint8_t *img, uint32_t size, uint
     *entry = h->entry;
     *brk = (top + PAGE_SIZE - 1) & ~(PAGE_SIZE - 1);
     return NULL;
+}
+
+/* A program touched an unmapped page just below its stack: give it a fresh page,
+ * so deep recursion (a JavaScript engine, say) works without reserving 4 MB up front. */
+bool proc_grow_stack(uint32_t addr)
+{
+    if (!current || current == &procs[0] || !current->pagedir || addr >= USTACK_TOP || addr < USTACK_TOP - USTACK_MAX)
+        return false;
+    uint32_t pg = addr & ~(PAGE_SIZE - 1);
+    if (vmm_lookup(current->pagedir, pg))
+        return false;
+    uint32_t f = pmm_alloc();
+    if (!f) return false;
+    memset((void *)f, 0, PAGE_SIZE);
+    if (!vmm_map_user(current->pagedir, pg, f)) { pmm_free(f); return false; }
+    return true;
 }
 
 int proc_spawn(const char *path, int argc, char **argv, term_t *term, const char **why)

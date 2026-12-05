@@ -1,7 +1,7 @@
 /* Kestrel OS - the command shell (one per terminal window) */
 #include "kernel.h"
 
-#define LINE_MAX 128
+#define LINE_MAX 256
 #define HIST_MAX 16
 
 #define C_PROMPT 0x7FD67Fu
@@ -340,7 +340,7 @@ static void cmd_kill(int argc, char **argv)
     kprintf("Stopped %s (PID %d).\n", p->name, p->pid);
 }
 
-/* find a program: a path to an .elf file, or a name in /Programs */
+/* find a program: a path to an .elf or .js file, or a name in /Programs or /Programs/JS */
 static bool find_program(const char *name, char *out)
 {
     struct fs_info info;
@@ -349,14 +349,23 @@ static bool find_program(const char *name, char *out)
     for (const char *p = name; *p; p++) if (*p == '.') has_ext = true;
     fs_join(g_term_out->cwd, name, out);
     if (fs_stat(out, &info) == 0 && !info.is_dir) return true;
-    if (!has_ext) {
-        ksnprintf(tmp, sizeof tmp, "%s.elf", name);
+    static const char *plain[] = { "%s.elf", "%s.js", "/Programs/%s.elf", "/Programs/JS/%s.js" };
+    static const char *dotted[] = { "/Programs/%s", "/Programs/JS/%s" };
+    const char **where = has_ext ? dotted : plain;
+    int n = has_ext ? 2 : 4;
+    if (strchr(name, '/')) n = has_ext ? 0 : 2;  /* a path: only add an extension, don't search */
+    for (int i = 0; i < n; i++) {
+        ksnprintf(tmp, sizeof tmp, where[i], name);
         fs_join(g_term_out->cwd, tmp, out);
-        if (fs_stat(out, &info) == 0 && !info.is_dir) return true;
-        ksnprintf(out, 256, "/Programs/%s.elf", name);
         if (fs_stat(out, &info) == 0 && !info.is_dir) return true;
     }
     return false;
+}
+
+static bool is_js(const char *path)
+{
+    int n = (int)strlen(path);
+    return n > 3 && path[n - 3] == '.' && (path[n - 2] | 32) == 'j' && (path[n - 1] | 32) == 's';
 }
 
 static bool launch(int argc, char **argv)
@@ -368,6 +377,16 @@ static bool launch(int argc, char **argv)
     if (background) argc--;
     term_t *t = g_term_out;
     const char *why;
+    char *jsargv[16], script[256];
+    if (is_js(path)) {                     /* a JavaScript file: js runs it */
+        strcpy(script, path);
+        jsargv[0] = "js";
+        jsargv[1] = script;
+        for (int i = 1; i < argc && i < 14; i++) jsargv[i + 1] = argv[i];
+        argc = argc + 1 > 15 ? 15 : argc + 1;
+        argv = jsargv;
+        strcpy(path, "/Programs/js.elf");
+    }
     int pid = proc_spawn(path, argc, argv, t, &why);
     if (pid < 0) {
         color(C_ERR);
@@ -536,10 +555,18 @@ void shell_start(term_t *t)
             brand[0] ? brand : vendor);
     text_color();
     kprintf("Type 'help' for commands, 'ls' to look at the disk, or a program\n");
-    kprintf("name like 'hello', 'guess' or 'bounce &' (they live in /Programs).\n\n");
+    kprintf("name like 'hello', 'guess' or 'bounce &' (they live in /Programs).\n");
+    kprintf("New: JavaScript! Try 'snake' or 'mandelbrot', or 'js' for a prompt.\n\n");
     t->len = 0;
     t->hpos = hist_count;
     shell_prompt(t);
+}
+
+/* type a command into a terminal's shell as if from the keyboard (Files uses this) */
+void shell_type(term_t *t, const char *cmd)
+{
+    for (; *cmd; cmd++) shell_key(t, (unsigned char)*cmd);
+    shell_key(t, '\n');
 }
 
 void shell_key(term_t *t, int k)

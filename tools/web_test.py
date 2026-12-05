@@ -132,6 +132,12 @@ def main():
             cmd(page, "media /Music/Chimes.wav", 2)
             shot(page, "phone_media")
             print("audio:", page.evaluate("window.kestrel.speaker_adapter && window.kestrel.speaker_adapter.audio_context.state"))
+        elif scenario == "js":
+            time.sleep(2)
+            cmd(page, "js -e \"print(1/3, 2**64, [1,2,3].map(x => x * x))\"", 3)
+            shot(page, "phone_js")
+            cmd(page, "mandelbrot", 20)
+            shot(page, "phone_mandelbrot")
         print(f"disk: {SERVED['ranges']} range requests, {SERVED['bytes'] // 1024} KB")
         print("errors:", errors or "none")
         ctx.close()

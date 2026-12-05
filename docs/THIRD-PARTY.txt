@@ -14,6 +14,12 @@ in the source)
   Mozilla's list of trusted certificate authorities, as packaged by certifi
   https://github.com/certifi/python-certifi  -  Mozilla Public License 2.0
 
+QuickJS, inside /Programs/js.elf on Kestrel's disk (third_party/quickjs in
+the source)
+  JavaScript engine by Fabrice Bellard and Charlie Gordon
+  https://bellard.org/quickjs/  -  MIT license (QUICKJS-LICENSE.txt; on the disk,
+  /Programs/JS/QuickJS-LICENSE.txt)
+
 Everything else in this repository is Kestrel OS, including all of its
 cryptography (tls.c, sha2.c, aes.c, chacha.c, bignum.c, x509.c), which was
 written from scratch.

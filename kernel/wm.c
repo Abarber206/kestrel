@@ -132,11 +132,12 @@ static const struct { const char *label; int app; } icons[] = {
     { "Web", APP_WEB },
     { "Media", APP_MEDIA },
     { "Programs", APP_PROGRAMS },
+    { "JavaScript", APP_JS },
     { "Settings", APP_SETTINGS },
 };
 #define NICONS ((int)(sizeof icons / sizeof icons[0]))
 #define ICON_W 84
-#define ICON_H 56
+#define ICON_H 51                    /* 11 fit in one column at 800x600 */
 
 static int icons_per_col(void)
 {
@@ -268,6 +269,13 @@ static void icon_art(surface_t *s, int app, int x, int y)
         gfx_fill(s, x + 24, y + 0, 2, 9, COL_ACCENT);
         gfx_disc(s, x + 22, y + 9, 2, COL_ACCENT);
         gfx_fill(s, x + 26, y + 0, 4, 2, COL_ACCENT);
+        break;
+    case APP_JS:                                              /* a yellow page of code */
+        gfx_fill(s, x + 4, y + 2, 24, 28, 0xF0DB4F);
+        gfx_bevel(s, x + 4, y + 2, 24, 28, true);
+        gfx_text(s, x + 8, y + 12, "JS", 0x323330, 0, true);
+        gfx_hline(s, x + 8, y + 7, 12, 0xB8A230);
+        gfx_hline(s, x + 8, y + 26, 16, 0xB8A230);
         break;
     case APP_ABOUT:
         gfx_disc(s, x + 16, y + 16, 13, 0x1F4E9C);
@@ -557,6 +565,7 @@ static const struct { const char *label; int act; } menu_items[] = {
     { "Web Browser", APP_WEB },
     { "Media Player", APP_MEDIA },
     { "Programs", APP_PROGRAMS },
+    { "JavaScript", APP_JS },
     { "", ACT_SEP },
     { "Settings", APP_SETTINGS },
     { "About Kestrel", APP_ABOUT },
@@ -784,6 +793,11 @@ void wm_launch(int app)
     case APP_SOLITAIRE: wm_launch_program("/Programs/solitaire.elf"); break;
     case APP_WEB: web_open(NULL); break;
     case APP_MEDIA: media_open(NULL); break;
+    case APP_JS: {                         /* a terminal with the JavaScript prompt */
+        term_t *t = term_open(true);
+        if (t) shell_type(t, "js");
+        break;
+    }
     }
 }
 
@@ -1122,6 +1136,16 @@ static void mouse_move(void)
     case DRAG_CLIENT:
         client_event(w, MOUSE_MOVE);
         break;
+    case DRAG_NONE: {
+        /* programs also hear about the mouse passing over their focused window */
+        window_t *h = window_at(mx, my);
+        if (h && h == focused && h->hover_moves && !h->minimized) {
+            int lx = mx - h->x - BORDER, ly = my - h->y - CLIENT_Y;
+            if (lx >= 0 && ly >= 0 && lx < h->client.w && ly < h->client.h)
+                client_event(h, MOUSE_MOVE);
+        }
+        break;
+    }
     case DRAG_RESIZE:
         resize_track();
         break;

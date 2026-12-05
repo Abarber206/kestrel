@@ -8,7 +8,7 @@ static bool user_ok(uint32_t addr, uint32_t len)
     if (addr < USER_BASE || addr + len < addr || addr + len > USER_TOP)
         return false;
     for (uint32_t pg = addr & ~0xFFFu; pg < addr + len; pg += PAGE_SIZE)
-        if (!vmm_lookup(current->pagedir, pg))
+        if (!vmm_lookup(current->pagedir, pg) && !proc_grow_stack(pg))
             return false;
     return true;
 }
@@ -196,6 +196,7 @@ static int32_t sys_win_create(uint32_t utitle, uint32_t cw, uint32_t ch)
     w->on_key = uw_key;
     w->on_mouse = uw_mouse;
     w->on_close = uw_close;
+    w->hover_moves = true;
     gfx_fill(&w->client, 0, 0, w->client.w, w->client.h, 0x000000);
     wm_invalidate_client(w, 0, 0, w->client.w, w->client.h);
     current->wins[slot] = w->id;

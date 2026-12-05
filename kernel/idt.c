@@ -130,6 +130,12 @@ struct regs *isr_handler(struct regs *r)
         return r;
     }
     if (r->int_no < 32) {
+        if (r->int_no == 14 && !(r->err_code & 1)) {
+            uint32_t cr2;
+            __asm__ volatile ("mov %%cr2, %0" : "=r"(cr2));
+            if (proc_grow_stack(cr2))
+                return r;              /* the stack grew; run the instruction again */
+        }
         if ((r->cs & 3) == 3)
             user_fault(r);             /* a program crashed: stop just the program */
         panic_exception(r);

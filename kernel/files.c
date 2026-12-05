@@ -20,11 +20,11 @@ struct files {
     char pending[256];             /* path waiting on a dialog */
 };
 
-enum { B_UP = 1, B_NEWDIR, B_RENAME, B_DELETE, B_SCRUP, B_SCRDN };
+enum { B_UP = 1, B_NEWDIR, B_RENAME, B_DELETE, B_EDIT, B_SCRUP, B_SCRDN };
 
 static rect_t button(struct files *f, int b)
 {
-    static const int xs[] = { 0, 6, 64, 166, 242 }, ws[] = { 0, 54, 98, 72, 66 };
+    static const int xs[] = { 0, 6, 64, 166, 242, 312 }, ws[] = { 0, 54, 98, 72, 66, 50 };
     rect_t r = { 0, 5, 0, 24 };
     if (b < B_SCRUP) {
         r.x = xs[b];
@@ -61,7 +61,8 @@ static int kind_of(const struct fs_info *e)
     if (!strcmp(ext, "elf")) return 4;
     if (!strcmp(ext, "wav")) return 5;
     if (!strcmp(ext, "htm") || !strcmp(ext, "html")) return 6;
-    static const char *text[] = { "txt", "md", "log", "ini", "cfg", "c", "h", "asm", "py", "js",
+    if (!strcmp(ext, "js")) return 7;
+    static const char *text[] = { "txt", "md", "log", "ini", "cfg", "c", "h", "asm", "py",
                                   "json", "csv", "css", "sh", "bat", "xml", NULL };
     for (int i = 0; text[i]; i++) if (!strcmp(ext, text[i])) return 1;
     return 3;
@@ -101,6 +102,18 @@ static void small_icon(surface_t *s, int kind, int x, int y)
         gfx_disc(s, x + 8, y + 8, 4, 0x3E86D8);
         gfx_pixel(s, x + 7, y + 7, 0x5CB85C);
         gfx_pixel(s, x + 9, y + 9, 0x5CB85C);
+    }
+    if (kind == 7) {                                   /* JavaScript: a yellow "JS" tag */
+        gfx_fill(s, x + 4, y + 7, 8, 7, 0xF0DB4F);
+        gfx_hline(s, x + 5, y + 3, 6, 0x5577AA);
+        gfx_hline(s, x + 5, y + 5, 4, 0x5577AA);
+        gfx_vline(s, x + 7, y + 8, 4, 0x323330);
+        gfx_pixel(s, x + 6, y + 11, 0x323330);
+        gfx_hline(s, x + 9, y + 8, 2, 0x323330);
+        gfx_pixel(s, x + 9, y + 9, 0x323330);
+        gfx_hline(s, x + 9, y + 10, 2, 0x323330);
+        gfx_pixel(s, x + 10, y + 11, 0x323330);
+        gfx_hline(s, x + 9, y + 12, 2, 0x323330);
     }
     if (kind == 2) {
         gfx_fill(s, x + 5, y + 4, 6, 8, 0x6FA8DC);
@@ -179,9 +192,9 @@ static void draw_list(struct files *f)
 static void draw_chrome(struct files *f)
 {
     surface_t *c = &f->w->client;
-    static const char *labels[] = { "", "Up", "New Folder", "Rename", "Delete" };
+    static const char *labels[] = { "", "Up", "New Folder", "Rename", "Delete", "Edit" };
     gfx_fill(c, 0, 0, c->w, LIST_Y, COL_FACE);
-    for (int b = B_UP; b <= B_DELETE; b++) {
+    for (int b = B_UP; b <= B_EDIT; b++) {
         rect_t r = button(f, b);
         gfx_button(c, r.x, r.y, r.w, r.h, labels[b], f->pressed == b && f->hover);
     }
@@ -279,6 +292,15 @@ static void open_selected(struct files *f)
     case 2: sketch_open(p); break;
     case 5: media_open(p); break;
     case 6: web_open(p); break;
+    case 7: {                                      /* JavaScript: run it in a new terminal */
+        term_t *t = term_open(true);
+        if (t) {
+            char cmd[300];
+            ksnprintf(cmd, sizeof cmd, "js \"%s\"", p);
+            shell_type(t, cmd);
+        }
+        break;
+    }
     case 4: {
         char *argv[1] = { e->name };
         const char *why;
@@ -291,7 +313,7 @@ static void open_selected(struct files *f)
     }
     default: {
         char m[160];
-        ksnprintf(m, sizeof m, "Kestrel doesn't have an app for \"%s\" yet. It can open text, pictures (.bmp), sounds (.wav), web pages (.html) and programs (.elf).", e->name);
+        ksnprintf(m, sizeof m, "Kestrel doesn't have an app for \"%s\" yet. It can open text, pictures (.bmp), sounds (.wav), web pages (.html), programs (.elf) and JavaScript (.js).", e->name);
         dialog_alert("Files", m);
     }
     }
@@ -355,6 +377,11 @@ static void action(struct files *f, int b)
         ksnprintf(m, sizeof m, "Delete \"%s\"%s? This can't be undone.", e->name,
                   e->is_dir ? " (it must be empty)" : "");
         dialog_confirm(f->w, "Delete", m, delete_done);
+        break;
+    case B_EDIT:
+        if (!e || e->is_dir) break;
+        child_path(f, e->name, m);
+        notepad_open(m);
         break;
     }
 }

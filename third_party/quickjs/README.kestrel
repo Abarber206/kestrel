@@ -1,0 +1,6 @@
+QuickJS, the JavaScript engine by Fabrice Bellard and Charlie Gordon (MIT license, see LICENSE).
+Upstream: https://github.com/bellard/quickjs, commit 1febd3c32a91 (version 2026-06-04).
+
+These files are unchanged copies of the engine's core. Kestrel builds them with its own
+C library (programs/lib) and runs them through programs/js.c, which adds the `js`
+command and the Kestrel API (windows, drawing, sound, files, timers).
