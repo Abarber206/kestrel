@@ -12,7 +12,7 @@ static struct {
 
 void fb_init(const struct bootinfo *bi)
 {
-    fb.lfb = (uint8_t *)bi->fb_addr;
+    fb.lfb = (uint8_t *)vmm_fb_virt();         /* mapped at FB_VIRT by vmm_init */
     fb.pitch = (int)bi->fb_pitch;
     fb.bpp = (int)bi->fb_bpp;
     fb.rp = bi->red_pos;

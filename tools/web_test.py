@@ -88,30 +88,33 @@ def main():
     with sync_playwright() as p:
         browser = p.chromium.launch(executable_path="/usr/bin/google-chrome", args=["--no-sandbox"])
 
-        # ---- phone with a touchscreen ----
+        # ---- phone with a touchscreen: run programs ----
         errors = []
         ctx = browser.new_context(viewport={"width": 390, "height": 844}, device_scale_factor=2,
                                   has_touch=True, is_mobile=True)
         page = ctx.new_page()
         boot(page, url, errors)
-        cdp = ctx.new_cdp_session(page)
-        print(f"after boot: {SERVED['ranges']} disk range requests, {SERVED['bytes'] // 1024} KB of the disk")
-
-        tap(page, 43, 100); time.sleep(0.08); tap(page, 43, 100)      # double-tap Files
+        for cmd in ["primes 20000000 &", "clock &"]:
+            page.fill("#line", cmd)
+            page.click("button[type=submit]")
+            time.sleep(1.2)
+        tap(page, 690, 400)                                            # back to the terminal
+        time.sleep(0.4)
+        page.fill("#line", "bounce &")
+        page.click("button[type=submit]")
         time.sleep(1.5)
-        tap(page, 200, 197); time.sleep(0.08); tap(page, 200, 197)    # double-tap the Welcome file
-        time.sleep(1.5)
-        page.fill("#line", "Typed on a phone!")                        # into Notepad
+        for x, y in [(200, 150), (260, 160), (320, 150)]:              # tap inside Bounce to add balls
+            tap(page, x, y)
+            time.sleep(0.3)
+        time.sleep(1.0)
+        page.screenshot(path=f"{OUT}/phone_programs.png", clip={"x": 0, "y": 0, "width": 390, "height": 420})
+        tap(page, 690, 400)
+        time.sleep(0.4)
+        page.fill("#line", "ps")
         page.click("button[type=submit]")
         time.sleep(1.0)
-        tap(page, 220, 114)                                            # Notepad's Save button
-        time.sleep(1.5)
-        page.screenshot(path=f"{OUT}/phone_notepad.png", full_page=True)
-        tap(page, 43, 244); time.sleep(0.08); tap(page, 43, 244)      # Sketch
-        time.sleep(1.0)
-        touch_drag(cdp, page, [(260, 260), (300, 240), (350, 280), (400, 250)])
-        page.screenshot(path=f"{OUT}/phone_sketch.png", clip={"x": 0, "y": 0, "width": 390, "height": 420})
-        print(f"total: {SERVED['ranges']} disk range requests, {SERVED['bytes'] // 1024} KB of the disk")
+        page.screenshot(path=f"{OUT}/phone_ps.png", clip={"x": 0, "y": 0, "width": 390, "height": 420})
+        print(f"disk: {SERVED['ranges']} range requests, {SERVED['bytes'] // 1024} KB")
         print("phone errors:", errors or "none")
         ctx.close()
         browser.close()

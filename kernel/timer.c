@@ -8,8 +8,8 @@ static uint32_t hz = 100;
 
 static void timer_irq(struct regs *r)
 {
-    (void)r;
     ticks++;
+    sched_tick(r);                 /* preempt a running user program */
 }
 
 void timer_restore_rate(void)

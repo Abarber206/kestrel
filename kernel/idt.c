@@ -13,6 +13,7 @@ struct idt_ptr {
 } __attribute__((packed));
 
 extern uint32_t isr_table[48];
+extern void isr128(void);
 
 static struct idt_entry idt[256];
 static irq_handler_t irq_handlers[16];
@@ -31,6 +32,7 @@ void idt_init(void)
     memset(idt, 0, sizeof idt);
     for (int i = 0; i < 48; i++)
         idt_set(i, isr_table[i], 0x8E);     /* present, ring 0, 32-bit interrupt gate */
+    idt_set(0x80, (uint32_t)isr128, 0xEE);  /* system calls: callable from ring 3 */
     struct idt_ptr p = { sizeof(idt) - 1, (uint32_t)idt };
     __asm__ volatile ("lidt %0" : : "m"(p));
 }
@@ -99,10 +101,39 @@ void irq_install(int irq, irq_handler_t h)
         irq_handlers[irq] = h;
 }
 
+static void user_fault(struct regs *r)
+{
+    static const char *names[] = {
+        "a divide by zero", "a debug trap", "an NMI", "a breakpoint", "an overflow", "a bound range error",
+        "an invalid instruction", "a missing FPU", "a double fault", "a coprocessor error", "a bad TSS",
+        "a missing segment", "a stack fault", "a protection fault", "a page fault",
+    };
+    char msg[120];
+    const char *what = r->int_no < 15 ? names[r->int_no] : "a CPU exception";
+    if (r->int_no == 14) {
+        uint32_t cr2;
+        __asm__ volatile ("mov %%cr2, %0" : "=r"(cr2));
+        ksnprintf(msg, sizeof msg, "[%s crashed: %s at %08X, touching %08X. Only the program was stopped.]",
+                  current->name, what, r->eip, cr2);
+    } else {
+        ksnprintf(msg, sizeof msg, "[%s crashed: %s at %08X. Only the program was stopped.]",
+                  current->name, what, r->eip);
+    }
+    klog("%s\n", msg);
+    proc_exit(-1, msg);
+}
+
 struct regs *isr_handler(struct regs *r)
 {
-    if (r->int_no < 32)
+    if (r->int_no == 0x80) {
+        syscall_dispatch(r);
+        return r;
+    }
+    if (r->int_no < 32) {
+        if ((r->cs & 3) == 3)
+            user_fault(r);             /* a program crashed: stop just the program */
         panic_exception(r);
+    }
 
     if (r->int_no < 48) {
         int irq = (int)r->int_no - 32;

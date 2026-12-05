@@ -11,9 +11,16 @@ CFLAGS := -m32 -march=i686 -std=gnu11 -O2 -Wall -Wextra -Wno-unused-parameter \
           -mgeneral-regs-only -mno-red-zone -Ikernel/include
 LDFLAGS := -m elf_i386 -T kernel/linker.ld -nostdlib -z noexecstack --no-warn-rwx-segments
 
+# user programs (they go in /Programs on the disk)
+PROGS   := hello guess primes bounce clock life oops
+PCFLAGS := $(filter-out -Ikernel/include,$(CFLAGS)) -Iprograms/lib
+PLIB    := build/prog/crt0.o build/prog/libc.o build/prog/gfx.o
+PELF    := $(patsubst %,build/programs/%.elf,$(PROGS))
+PSRC    := $(patsubst %,programs/%.c,$(PROGS))
+
 CSRC := $(wildcard kernel/*.c)
 COBJ := $(patsubst kernel/%.c,build/%.o,$(CSRC))
-KOBJ := build/start.o build/isr.o build/blobs.o $(COBJ)
+KOBJ := build/start.o build/isr.o build/switch.o build/blobs.o $(COBJ)
 
 all: build/kestrel.img
 
@@ -32,6 +39,9 @@ build/start.o: kernel/start.asm | build
 build/isr.o: kernel/isr.asm | build
 	$(AS) -f elf32 $< -o $@
 
+build/switch.o: kernel/switch.asm | build
+	$(AS) -f elf32 $< -o $@
+
 build/realmode.bin: kernel/realmode.asm | build
 	$(AS) -f bin $< -o $@
 
@@ -47,8 +57,25 @@ build/kernel.elf: $(KOBJ) kernel/linker.ld
 build/kernel.bin: build/kernel.elf
 	$(OBJCOPY) -O binary $< $@
 
-build/kestrel.img: build/mbr.bin build/stage2.bin build/kernel.bin tools/mkimage.py
-	python3 tools/mkimage.py build/mbr.bin build/stage2.bin build/kernel.bin $@
+build/prog build/programs:
+	mkdir -p $@
+
+build/prog/crt0.o: programs/lib/crt0.asm | build/prog
+	$(AS) -f elf32 $< -o $@
+
+build/prog/%.o: programs/lib/%.c programs/lib/kestrel.h | build/prog
+	$(CC) $(PCFLAGS) -c $< -o $@
+
+build/prog/%.o: programs/%.c programs/lib/kestrel.h | build/prog
+	$(CC) $(PCFLAGS) -c $< -o $@
+
+build/programs/%.elf: build/prog/%.o $(PLIB) programs/user.ld | build/programs
+	$(LD) -m elf_i386 -T programs/user.ld -nostdlib -z noexecstack --no-warn-rwx-segments \
+	    -o $@ build/prog/crt0.o $< build/prog/libc.o build/prog/gfx.o
+	$(OBJCOPY) --strip-all $@
+
+build/kestrel.img: build/mbr.bin build/stage2.bin build/kernel.bin tools/mkimage.py $(PELF) $(PSRC)
+	python3 tools/mkimage.py build/mbr.bin build/stage2.bin build/kernel.bin $@ $(PELF) $(PSRC) programs/lib/kestrel.h
 
 run: build/kestrel.img
 	qemu-system-i386 -drive file=build/kestrel.img,format=raw -m 128 -serial stdio

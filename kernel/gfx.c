@@ -7,6 +7,7 @@
 static uint8_t font[4096];
 
 void gfx_set_font(const uint8_t *f) { memcpy(font, f, sizeof font); }
+void gfx_copy_font(void *out) { memcpy(out, font, sizeof font); }
 
 surface_t gfx_alloc(int w, int h)
 {

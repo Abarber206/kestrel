@@ -43,6 +43,28 @@ Milestone 3: disk drivers, FAT32, Files, Notepad
 """
 
 
+PROGRAMS_README = """Kestrel programs
+================
+
+These are real programs: each one is loaded from this folder into its own
+protected memory and runs in user mode, side by side with the others.
+
+Double-click one here, or type its name in a terminal:
+
+  hello            says hello (try: hello one two three)
+  guess            a number guessing game
+  primes &         counts primes in the background (run two!)
+  bounce           balls bouncing in a window (click to add more)
+  clock            an analog clock
+  life             Conway's Game of Life (click cells, space, R, C)
+  oops             crashes on purpose: only it is stopped
+
+In a terminal, add & to run in the background, use "ps" to list running
+programs and "kill <pid>" to stop one. The C source of each program is in
+the Source folder.
+"""
+
+
 def bmp(width, height, pixel):
     """24-bit uncompressed BMP; pixel(x, y) -> (r, g, b) with y=0 at the top."""
     row = (width * 3 + 3) & ~3
@@ -79,7 +101,7 @@ def sample_picture():
     return bmp(w, h, px)
 
 
-def make_partition(path):
+def make_partition(path, extras):
     sectors = PART_MB * 2048
     subprocess.run(["mkfs.fat", "-C", "-F", "32", "-s", "1", "-S", "512", "-n", "KESTREL",
                     "-h", str(PART_LBA), "-i", "4B53544C", path, str(sectors // 2)],
@@ -95,11 +117,22 @@ def make_partition(path):
         put("Welcome to Kestrel.txt", WELCOME.replace("\n", "\r\n").encode(), "::/")
         put("notes.txt", NOTES.replace("\n", "\r\n").encode(), "::/Documents/")
         put("Kestrel at dusk.bmp", sample_picture(), "::/Pictures/")
+        progs = [f for f in extras if f.endswith(".elf")]
+        sources = [f for f in extras if not f.endswith(".elf")]
+        if progs:
+            subprocess.run(["mmd", "-i", path, "::/Programs", "::/Programs/Source"], check=True, env=env)
+            for f in progs:
+                subprocess.run(["mcopy", "-i", path, f, "::/Programs/"], check=True, env=env)
+            for f in sources:
+                data = open(f, "rb").read().replace(b"\r\n", b"\n").replace(b"\n", b"\r\n")
+                put(os.path.basename(f), data, "::/Programs/Source/")
+            put("README.txt", PROGRAMS_README.replace("\n", "\r\n").encode(), "::/Programs/")
     return sectors
 
 
 def main():
     mbr_path, s2_path, kernel_path, out_path = sys.argv[1:5]
+    extras = sys.argv[5:]
     mbr = bytearray(open(mbr_path, "rb").read())
     s2 = bytearray(open(s2_path, "rb").read())
     kernel = open(kernel_path, "rb").read()
@@ -113,7 +146,7 @@ def main():
 
     with tempfile.TemporaryDirectory() as tmp:
         part = os.path.join(tmp, "part.img")
-        psec = make_partition(part)
+        psec = make_partition(part, extras)
         pdata = open(part, "rb").read()
 
     # partition entry 1: active FAT32 (LBA)

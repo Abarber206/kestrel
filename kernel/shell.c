@@ -22,7 +22,7 @@ static volatile uint32_t crash_target = 0;
 static void color(uint32_t c) { if (g_term_out) g_term_out->fg = c; }
 static void text_color(void) { if (g_term_out) g_term_out->fg = g_term_out->text_color; }
 
-static void prompt(term_t *t)
+void shell_prompt(term_t *t)
 {
     g_term_out = t;
     color(C_PROMPT);
@@ -251,6 +251,84 @@ static void cmd_sketch(int argc, char **argv)
 static void cmd_aboutwin(int argc, char **argv) { about_open(); }
 static void cmd_exit(int argc, char **argv) { wm_close(g_term_out->win); }
 
+static void cmd_ps(int argc, char **argv)
+{
+    static const char *states[] = { "free", "ready", "running", "waiting", "ending" };
+    static const char *waits[] = { "", " (sleep)", " (keyboard)", " (events)" };
+    color(C_DIM);
+    kprintf("  PID  STATE              CPU      NAME\n");
+    text_color();
+    for (int i = 0; i < MAXPROC; i++) {
+        struct proc *p = &procs[i];
+        if (p->state == P_FREE && i) continue;
+        char st[24];
+        ksnprintf(st, sizeof st, "%s%s", i == 0 ? "running" : states[p->state], waits[p->wait]);
+        if (i == 0) kprintf("  %3d  %-17s  %-7s  kestrel (the desktop)\n", 0, "running", "-");
+        else kprintf("  %3d  %-17s  %3u.%02us  %s\n", p->pid, st, p->cpu_ticks / 100, p->cpu_ticks % 100, p->name);
+    }
+}
+
+static void cmd_kill(int argc, char **argv)
+{
+    if (argc < 2) { kprintf("Usage: kill <pid>   (see 'ps')\n"); return; }
+    struct proc *p = proc_by_pid(atoi(argv[1]));
+    if (!p) { kprintf("No program with PID %s.\n", argv[1]); return; }
+    proc_kill(p, "[stopped with kill]");
+    kprintf("Stopped %s (PID %d).\n", p->name, p->pid);
+}
+
+/* find a program: a path to an .elf file, or a name in /Programs */
+static bool find_program(const char *name, char *out)
+{
+    struct fs_info info;
+    char tmp[256];
+    bool has_ext = false;
+    for (const char *p = name; *p; p++) if (*p == '.') has_ext = true;
+    fs_join(g_term_out->cwd, name, out);
+    if (fs_stat(out, &info) == 0 && !info.is_dir) return true;
+    if (!has_ext) {
+        ksnprintf(tmp, sizeof tmp, "%s.elf", name);
+        fs_join(g_term_out->cwd, tmp, out);
+        if (fs_stat(out, &info) == 0 && !info.is_dir) return true;
+        ksnprintf(out, 256, "/Programs/%s.elf", name);
+        if (fs_stat(out, &info) == 0 && !info.is_dir) return true;
+    }
+    return false;
+}
+
+static bool launch(int argc, char **argv)
+{
+    char path[256];
+    if (!fs_ready() || !find_program(argv[0], path))
+        return false;
+    bool background = argc > 1 && strcmp(argv[argc - 1], "&") == 0;
+    if (background) argc--;
+    term_t *t = g_term_out;
+    const char *why;
+    int pid = proc_spawn(path, argc, argv, t, &why);
+    if (pid < 0) {
+        color(C_ERR);
+        kprintf("Couldn't start %s: %s\n", argv[0], why);
+        text_color();
+        return true;
+    }
+    if (background) {
+        color(C_DIM);
+        kprintf("[%d] %s started in the background\n", pid, argv[0]);
+        text_color();
+    } else {
+        t->fg_pid = pid;                   /* keyboard goes to the program; prompt when it ends */
+    }
+    return true;
+}
+
+static void cmd_run(int argc, char **argv)
+{
+    if (argc < 2) { kprintf("Usage: run <program> [arguments] [&]\n"); return; }
+    if (!launch(argc - 1, argv + 1))
+        kprintf("No program called '%s'. Programs live in /Programs.\n", argv[1]);
+}
+
 static void cmd_crash(int argc, char **argv)
 {
     kprintf("Writing to address 0 on purpose. Page 0 is never mapped,\n");
@@ -307,6 +385,9 @@ static const struct command commands[] = {
     { "files",    "open the Files window",                   cmd_files },
     { "notepad",  "open Notepad: notepad [file]",            cmd_notepad },
     { "windows",  "list open windows",                       cmd_windows },
+    { "ps",       "list running programs",                   cmd_ps },
+    { "kill",     "stop a program: kill <pid>",              cmd_kill },
+    { "run",      "run a program: run hello (or just: hello)", cmd_run },
     { "term",     "open another terminal",                   cmd_term },
     { "sketch",   "open Sketch: sketch [picture.bmp]",       cmd_sketch },
     { "info",     "open the About window",                   cmd_aboutwin },
@@ -355,6 +436,8 @@ static void execute(char *line)
             return;
         }
     }
+    if (launch(argc, argv))
+        return;
     color(C_ERR);
     kprintf("Unknown command: %s", argv[0]);
     color(C_DIM);
@@ -371,17 +454,18 @@ void shell_start(term_t *t)
     uint32_t feat;
     cpu_identify(vendor, brand, &feat);
     g_term_out = t;
+    t->has_shell = true;
     color(C_HEAD);
     kprintf("Welcome to %s %s\n", OS_NAME, OS_VERSION);
     color(C_DIM);
     kprintf("%ux%u display, %u MB RAM, %s\n", g_boot.fb_width, g_boot.fb_height, pmm_ram_kb() / 1024,
             brand[0] ? brand : vendor);
     text_color();
-    kprintf("Type 'help' for commands, or 'ls' to look at the disk. Double-click\n");
-    kprintf("the desktop icons or use the Kestrel menu (F1) to open apps.\n\n");
+    kprintf("Type 'help' for commands, 'ls' to look at the disk, or a program\n");
+    kprintf("name like 'hello', 'guess' or 'bounce &' (they live in /Programs).\n\n");
     t->len = 0;
     t->hpos = hist_count;
-    prompt(t);
+    shell_prompt(t);
 }
 
 void shell_key(term_t *t, int k)
@@ -398,8 +482,8 @@ void shell_key(term_t *t, int k)
         t->hpos = hist_count;
         g_term_out = t;
         execute(copy);
-        if (!t->win->closing)
-            prompt(t);
+        if (!t->win->closing && !t->fg_pid)
+            shell_prompt(t);
     } else if (k == '\b') {
         if (t->len > 0) {
             t->len--;
@@ -410,11 +494,11 @@ void shell_key(term_t *t, int k)
         g_term_out = t;
         kprintf("^C\n");
         t->len = 0;
-        prompt(t);
+        shell_prompt(t);
     } else if (k == 12) {                          /* Ctrl+L */
         t->line[t->len] = 0;
         term_clear(t);
-        prompt(t);
+        shell_prompt(t);
         term_write(t, t->line);
     } else if (k == KEY_UP || k == KEY_DOWN) {
         if (k == KEY_UP && t->hpos > 0) t->hpos--;

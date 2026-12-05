@@ -10,7 +10,7 @@
 struct fs_info;
 
 #define OS_NAME    "Kestrel"
-#define OS_VERSION "0.3"
+#define OS_VERSION "0.4"
 
 /* ------------------------------------------------------------------ */
 /* Boot info written by stage 2 at 0x5000                              */
@@ -160,9 +160,19 @@ uint32_t pmm_mem_top(void);
 #define PG_NOCACHE      0x010
 #define HEAP_START 0x30000000u
 #define HEAP_LIMIT 0x40000000u
+#define USER_BASE  0x40000000u
+#define USER_TOP   0xC0000000u
+#define FB_VIRT    0xD0000000u
 void vmm_init(uint32_t fb_addr, uint32_t fb_size);
 void vmm_map(uint32_t virt, uint32_t phys, uint32_t flags);
 uint32_t vmm_identity_limit(void);
+uint32_t vmm_fb_virt(void);
+uint32_t vmm_kernel_space(void);
+void vmm_switch(uint32_t pd);
+uint32_t vmm_new_space(void);
+bool vmm_map_user(uint32_t pd, uint32_t virt, uint32_t phys);
+uint32_t vmm_lookup(uint32_t pd, uint32_t virt);
+void vmm_free_space(uint32_t pd);
 
 /* heap.c */
 void heap_init(void);
@@ -210,6 +220,7 @@ surface_t gfx_alloc(int w, int h);
 void gfx_free(surface_t *s);
 surface_t gfx_sub(const surface_t *s, int x, int y, int w, int h);
 void gfx_set_font(const uint8_t *font8x16);
+void gfx_copy_font(void *out);
 void gfx_pixel(surface_t *s, int x, int y, uint32_t c);
 void gfx_fill(surface_t *s, int x, int y, int w, int h, uint32_t c);
 void gfx_hline(surface_t *s, int x, int y, int w, uint32_t c);
@@ -268,7 +279,7 @@ struct window {
     void (*on_tick)(window_t *w, uint32_t now_ms);
     void (*on_close)(window_t *w);
 };
-enum { APP_TERMINAL, APP_FILES, APP_NOTEPAD, APP_SKETCH, APP_ABOUT };
+enum { APP_TERMINAL, APP_FILES, APP_NOTEPAD, APP_SKETCH, APP_PROGRAMS, APP_ABOUT };
 void wm_init(void);
 void wm_run(void) __attribute__((noreturn));
 window_t *wm_create(const char *title, int client_w, int client_h);
@@ -299,6 +310,8 @@ struct term {
     int len, hpos;
     int dx0, dy0, dx1, dy1;
     char cwd[256];
+    int fg_pid;                    /* program that owns the keyboard, 0 = shell */
+    bool has_shell;
 };
 extern term_t *g_term_out;
 term_t *term_open(bool start_shell);
@@ -310,6 +323,61 @@ void term_flush(term_t *t);
 /* shell.c */
 void shell_start(term_t *t);
 void shell_key(term_t *t, int key);
+void shell_prompt(term_t *t);
+
+/* proc.c - processes and the scheduler */
+#define MAXPROC 16
+#define EVQ 64
+enum { P_FREE, P_READY, P_RUNNING, P_BLOCKED, P_ZOMBIE };
+enum { W_NONE, W_SLEEP, W_STDIN, W_EVENT };
+enum { EV_KEY = 1, EV_MOUSE_DOWN, EV_MOUSE_UP, EV_MOUSE_MOVE, EV_CLOSE };
+struct uevent { int32_t type, x, y, key, buttons; uint32_t win; };
+struct ublit { int32_t x, y, w, h, stride; uint32_t pixels; };
+struct proc {
+    int pid, state, wait;
+    uint32_t wake_ms;
+    char name[32];
+    uint32_t esp;                  /* saved kernel stack pointer */
+    uint8_t *kstack;
+    uint32_t pagedir;
+    uint32_t brk, brk_base;
+    term_t *term;
+    char inbuf[256];
+    int inlen;
+    bool inready;
+    struct uevent evq[EVQ];
+    int evhead, evtail;
+    uint32_t wins[8];
+    int exit_code;
+    char exit_msg[120];
+    uint32_t cpu_ticks;
+};
+extern struct proc procs[MAXPROC];
+extern struct proc *current;
+void sched_init(void);
+void schedule(void);
+void sched_idle(bool busy);
+void sched_tick(struct regs *r);
+bool sched_user_ready(void);
+struct proc *proc_by_pid(int pid);
+int proc_spawn(const char *path, int argc, char **argv, term_t *term, const char **why);
+void proc_exit(int code, const char *msg) __attribute__((noreturn));
+void proc_kill(struct proc *p, const char *msg);
+void proc_reap(void);
+void proc_block(int wait, uint32_t timeout_ms);
+void proc_wake(struct proc *p);
+void proc_term_closed(term_t *t);
+void proc_stdin_key(term_t *t, int key);
+void proc_push_event(struct proc *p, const struct uevent *ev);
+
+/* syscall.c */
+enum {
+    SYS_EXIT, SYS_WRITE, SYS_READ, SYS_SLEEP, SYS_TIME, SYS_GETPID, SYS_SBRK,
+    SYS_READFILE, SYS_WRITEFILE, SYS_WIN_CREATE, SYS_WIN_CLOSE, SYS_WIN_FILL,
+    SYS_WIN_TEXT, SYS_WIN_BLIT, SYS_WIN_EVENT, SYS_WIN_TITLE, SYS_RANDOM,
+    SYS_DATE, SYS_FONT, SYS_YIELD
+};
+void syscall_dispatch(struct regs *r);
 
 /* apps */
 void sketch_open(const char *path);

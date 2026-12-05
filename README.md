@@ -1,11 +1,39 @@
-# Kestrel OS 0.3
+# Kestrel OS 0.4
 
 A hobby operating system written from scratch for 32-bit x86 PCs, aiming
 for a late-90s desktop feel. It boots with its own bootloader into a
 windowed desktop with a mouse, a taskbar, terminals, a file browser, a
-text editor and a paint app, and saves files to a FAT32 disk.
+text editor and a paint app, saves files to a FAT32 disk, and runs real
+programs from the disk side by side in protected user mode.
 
 **Try it in your browser:** https://abarber206.github.io/kestrel/
+
+## Milestone 4: multitasking and programs
+
+- **Processes** (`kernel/proc.c`): each program is an ELF file loaded from
+  the disk into its own address space (0x40000000 and up) and run in ring 3.
+  The kernel's page tables are shared, so every address space has the
+  kernel mapped but protected from the program.
+- **Scheduler**: programs are preempted by the timer every 10 ms. Kernel
+  code is never preempted (it only gives up the CPU on purpose), so the
+  kernel needs no locks on one CPU. After any program runs, the desktop
+  runs next, which keeps the mouse and windows smooth under load.
+- **Protection**: if a program crashes (bad pointer, bad instruction), only
+  that program is stopped and its terminal says why. Every pointer passed
+  to a system call is checked against the program's own memory.
+- **System calls** (`kernel/syscall.c`, `int 0x80`): exit, write, read,
+  sleep, time, sbrk, read/write files, windows (create, blit, fill, text,
+  title, events), random, date, font, yield.
+- **Programs** (`programs/`, on the disk in `/Programs` with their source):
+  `hello`, `guess` (saves your best score), `primes`, `bounce`, `clock`,
+  `life` and `oops`. A small C library (`programs/lib`) gives them printf,
+  malloc, strings, windows and drawing.
+- **Terminal**: run a program by name; `&` runs it in the background,
+  Ctrl+C stops the one in front, `ps` lists programs, `kill <pid>` stops one.
+  Double-clicking a program in Files runs it; console programs get their
+  own terminal window.
+- **Browser**: your files are kept between visits (only the changed disk
+  sectors are stored in the browser), with a Reset disk button.
 
 ## Milestone 3: disks and files
 
@@ -98,7 +126,8 @@ Needs `gcc` (with 32-bit support), `nasm`, `binutils`, `python3`, and
 | 0x00100000 | kernel image |
 | up to 768 MiB | RAM, identity-mapped |
 | 0x30000000-0x3FFFFFFF | kernel heap |
-| framebuffer | identity-mapped where the video card put it |
+| 0x40000000-0xBFFFFFFF | user programs (one address space each) |
+| 0xD0000000 | framebuffer window |
 
 ## Testing tools
 
@@ -109,8 +138,18 @@ Needs `gcc` (with 32-bit support), `nasm`, `binutils`, `python3`, and
 - `tools/web_test.py` drives the browser version in headless Chrome, as a
   touchscreen phone and as a desktop with a mouse.
 
+## Writing a program
+
+    #include "kestrel.h"
+    int main(int argc, char **argv) {
+        printf("Hello from PID %d\n", getpid());
+        return 0;
+    }
+
+Put it in `programs/`, add its name to `PROGS` in the Makefile, and `make`.
+
 ## Next milestones
 
-1. Multitasking and user-mode programs loaded from the disk
-2. Keep browser-version files between visits (save the disk to browser storage)
-3. More apps (calculator, a game), resizable windows, wallpaper settings
+1. Resizable and maximizable windows, wallpaper and color settings
+2. More apps: calculator, a card game, an image viewer
+3. Sound (Sound Blaster 16 / AC'97) and networking

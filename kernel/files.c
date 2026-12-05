@@ -58,6 +58,7 @@ static int kind_of(const struct fs_info *e)
     for (const char *p = dot + 1; *p && n < 7; p++) ext[n++] = (char)(*p | 32);
     ext[n] = 0;
     if (!strcmp(ext, "bmp")) return 2;
+    if (!strcmp(ext, "elf")) return 4;
     static const char *text[] = { "txt", "md", "log", "ini", "cfg", "c", "h", "asm", "py", "js",
                                   "json", "csv", "html", "css", "sh", "bat", "xml", NULL };
     for (int i = 0; text[i]; i++) if (!strcmp(ext, text[i])) return 1;
@@ -80,6 +81,15 @@ static void small_icon(surface_t *s, int kind, int x, int y)
     gfx_vline(s, x + 12, y + 1, 14, COL_SHADOW);
     if (kind == 1)
         for (int i = 0; i < 4; i++) gfx_hline(s, x + 5, y + 4 + i * 2 + i, 6, 0x5577AA);
+    if (kind == 4) {                                   /* program: a little window */
+        gfx_fill(s, x + 1, y + 2, 14, 12, 0xFFFFFF);
+        gfx_fill(s, x + 1, y + 2, 14, 3, COL_NAVY);
+        gfx_hline(s, x + 1, y + 13, 14, COL_SHADOW);
+        gfx_vline(s, x + 14, y + 2, 12, COL_SHADOW);
+        gfx_vline(s, x + 1, y + 2, 12, COL_SHADOW);
+        gfx_logo(s, x + 2, y + 7, COL_ACCENT, 1);
+        return;
+    }
     if (kind == 2) {
         gfx_fill(s, x + 5, y + 4, 6, 8, 0x6FA8DC);
         gfx_fill(s, x + 5, y + 9, 6, 3, 0x3BB273);
@@ -255,9 +265,19 @@ static void open_selected(struct files *f)
     case 0: go(f, e->name); break;
     case 1: notepad_open(p); break;
     case 2: sketch_open(p); break;
+    case 4: {
+        char *argv[1] = { e->name };
+        const char *why;
+        if (proc_spawn(p, 1, argv, NULL, &why) < 0) {
+            char m[160];
+            ksnprintf(m, sizeof m, "Couldn't start %s: %s.", e->name, why);
+            dialog_alert("Files", m);
+        }
+        break;
+    }
     default: {
         char m[160];
-        ksnprintf(m, sizeof m, "Kestrel doesn't have an app for \"%s\" yet. It can open text files and BMP pictures.", e->name);
+        ksnprintf(m, sizeof m, "Kestrel doesn't have an app for \"%s\" yet. It can open text files, BMP pictures and .elf programs.", e->name);
         dialog_alert("Files", m);
     }
     }

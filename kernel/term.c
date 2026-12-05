@@ -117,7 +117,14 @@ void term_clear(term_t *t)
     term_flush(t);
 }
 
-static void on_key(window_t *w, int k) { shell_key((term_t *)w->app, k); }
+static void on_key(window_t *w, int k)
+{
+    term_t *t = w->app;
+    if (t->fg_pid)
+        proc_stdin_key(t, k);          /* a program is reading the keyboard */
+    else if (t->has_shell)
+        shell_key(t, k);
+}
 
 static void on_tick(window_t *w, uint32_t now)
 {
@@ -139,6 +146,7 @@ static void on_tick(window_t *w, uint32_t now)
 static void on_close(window_t *w)
 {
     term_t *t = w->app;
+    proc_term_closed(t);
     if (g_term_out == t)
         g_term_out = NULL;
     for (int i = wm_window_count() - 1; i >= 0 && !g_term_out; i--) {
@@ -169,6 +177,7 @@ term_t *term_open(bool start_shell)
     t->fg = t->text_color = 0xD8D8D8;
     t->bg = TERM_BG;
     strcpy(t->cwd, "/");
+    t->has_shell = start_shell;
     gfx_bevel(&w->client, 0, 0, w->client.w, w->client.h, false);
     t->text = gfx_sub(&w->client, 2, 2, cols * 8, rows * 16);
     gfx_fill(&t->text, 0, 0, cols * 8, rows * 16, t->bg);

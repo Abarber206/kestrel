@@ -122,11 +122,12 @@ static const struct { const char *label; int app; } icons[] = {
     { "Files", APP_FILES },
     { "Notepad", APP_NOTEPAD },
     { "Sketch", APP_SKETCH },
+    { "Programs", APP_PROGRAMS },
     { "About", APP_ABOUT },
 };
 #define NICONS ((int)(sizeof icons / sizeof icons[0]))
 
-static rect_t icon_rect(int i) { rect_t r = { 6, 10 + i * 72, 76, 64 }; return r; }
+static rect_t icon_rect(int i) { rect_t r = { 6, 8 + i * 68, 76, 62 }; return r; }
 
 static void icon_art(surface_t *s, int app, int x, int y)
 {
@@ -152,6 +153,19 @@ static void icon_art(surface_t *s, int app, int x, int y)
         gfx_disc(s, x + 19, y + 20, 3, 0x2E6FD8);
         gfx_line(s, x + 7, y + 29, x + 27, y + 9, 1, COL_ACCENT);
         gfx_disc(s, x + 7, y + 29, 1, COL_DARK);
+        break;
+    case APP_PROGRAMS:
+        gfx_fill(s, x + 2, y + 6, 12, 4, 0xC8962E);
+        gfx_fill(s, x + 2, y + 9, 28, 19, 0xE8B84A);
+        gfx_fill(s, x + 2, y + 9, 28, 2, 0xF6D77E);
+        gfx_hline(s, x + 2, y + 27, 28, 0x8A6418);
+        gfx_vline(s, x + 29, y + 9, 19, 0x8A6418);
+        gfx_disc(s, x + 16, y + 18, 6, 0x5A6470);           /* a gear */
+        gfx_disc(s, x + 16, y + 18, 2, 0xE8B84A);
+        for (int i = 0; i < 4; i++) {
+            static const int dx[] = { 0, 7, 0, -7 }, dy[] = { -7, 0, 7, 0 };
+            gfx_fill(s, x + 15 + dx[i], y + 17 + dy[i], 3, 3, 0x5A6470);
+        }
         break;
     case APP_FILES:
         gfx_fill(s, x + 2, y + 6, 12, 4, 0xC8962E);
@@ -190,7 +204,7 @@ static void render_wallpaper(void)
         icon_art(&wallpaper, icons[i].app, r.x + 22, r.y + 2);
         const char *l = icons[i].label;
         int tw = (int)strlen(l) * 8;
-        int tx = r.x + (r.w - tw) / 2, ty = r.y + 38;
+        int tx = r.x + (r.w - tw) / 2, ty = r.y + 36;
         if (i == icon_sel) {
             gfx_fill(&wallpaper, tx - 3, ty - 1, tw + 6, 18, COL_NAVY);
             gfx_text(&wallpaper, tx, ty, l, 0xFFFFFF, 0, true);
@@ -215,7 +229,7 @@ static void select_icon(int i)
         return;
     icon_sel = i;
     render_wallpaper();
-    rect_t r = { 0, 0, 90, 10 + NICONS * 72 };
+    rect_t r = { 0, 0, 90, 8 + NICONS * 68 };
     mark(r);
 }
 
@@ -343,12 +357,13 @@ static void render_taskbar(void)
     mark(whole);
 }
 
-enum { ACT_TERM, ACT_FILES, ACT_NOTEPAD, ACT_SKETCH, ACT_ABOUT, ACT_SEP, ACT_RESTART, ACT_SHUTDOWN };
+enum { ACT_TERM, ACT_FILES, ACT_NOTEPAD, ACT_SKETCH, ACT_PROGRAMS, ACT_ABOUT, ACT_SEP, ACT_RESTART, ACT_SHUTDOWN };
 static const struct { const char *label; int act; } menu_items[] = {
     { "Terminal", ACT_TERM },
     { "Files", ACT_FILES },
     { "Notepad", ACT_NOTEPAD },
     { "Sketch", ACT_SKETCH },
+    { "Programs", ACT_PROGRAMS },
     { "About Kestrel", ACT_ABOUT },
     { "", ACT_SEP },
     { "Restart", ACT_RESTART },
@@ -424,6 +439,7 @@ static void menu_action(int i)
     case ACT_FILES: wm_launch(APP_FILES); break;
     case ACT_NOTEPAD: wm_launch(APP_NOTEPAD); break;
     case ACT_SKETCH: wm_launch(APP_SKETCH); break;
+    case ACT_PROGRAMS: wm_launch(APP_PROGRAMS); break;
     case ACT_ABOUT: wm_launch(APP_ABOUT); break;
     case ACT_RESTART: reboot();
     case ACT_SHUTDOWN: shutdown_screen();
@@ -569,6 +585,7 @@ void wm_launch(int app)
     case APP_FILES: files_open("/"); break;
     case APP_NOTEPAD: notepad_open(NULL); break;
     case APP_SKETCH: sketch_open(NULL); break;
+    case APP_PROGRAMS: files_open("/Programs"); break;
     case APP_ABOUT: about_open(); break;
     }
 }
@@ -909,8 +926,8 @@ void wm_run(void)
             if (tm.minute != clock_minute)
                 render_taskbar();
         }
+        proc_reap();
         wm_present();
-        if (!busy)
-            hlt();
+        sched_idle(busy);          /* let programs run, or sleep until something happens */
     }
 }

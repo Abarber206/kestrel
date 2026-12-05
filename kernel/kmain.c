@@ -40,6 +40,7 @@ void kmain(struct bootinfo *bi)
     pmm_init(g_mmap, g_mmap_count);
     vmm_init(g_boot.fb_addr, g_boot.fb_pitch * g_boot.fb_height);
     heap_init();
+    sched_init();
     fb_init(&g_boot);
     timer_init(100);
     keyboard_init();

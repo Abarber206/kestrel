@@ -62,6 +62,10 @@ ISR_NOERR i
 %assign i i+1
 %endrep
 
+; system calls from user programs
+global isr128
+ISR_NOERR 128
+
 isr_common:
     pusha
     push ds
