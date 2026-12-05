@@ -15,14 +15,16 @@ struct sketch {
     window_t *w;
     surface_t canvas;
     int color, size;
-    bool drawing;
+    bool drawing, dirty;
     int lx, ly;
-    int pressed;          /* toolbar button held: 0 none, 1 clear */
+    int pressed;          /* toolbar button held: 0 none, 1 clear, 2 save */
+    char path[256], pending[256];
 };
 
 static rect_t sk_swatch(int i) { rect_t r = { 6 + i * 22, 7, 18, 18 }; return r; }
 static rect_t sk_size(int i) { rect_t r = { 6 + 12 * 22 + 12 + i * 28, 5, 26, 22 }; return r; }
 static rect_t sk_clear(struct sketch *s) { rect_t r = { s->w->client.w - 70, 5, 64, 22 }; return r; }
+static rect_t sk_save(struct sketch *s) { rect_t r = { s->w->client.w - 140, 5, 64, 22 }; return r; }
 
 static void sk_toolbar(struct sketch *s)
 {
@@ -46,6 +48,8 @@ static void sk_toolbar(struct sketch *s)
     }
     rect_t cl = sk_clear(s);
     gfx_button(c, cl.x, cl.y, cl.w, cl.h, "Clear", s->pressed == 1);
+    rect_t sv = sk_save(s);
+    gfx_button(c, sv.x, sv.y, sv.w, sv.h, "Save", s->pressed == 2);
     wm_invalidate_client(s->w, 0, 0, c->w, SK_TOOLBAR);
 }
 
@@ -69,6 +73,157 @@ static void sk_stroke(struct sketch *s, int x0, int y0, int x1, int y1)
         wm_invalidate_client(s->w, 4 + minx, SK_TOOLBAR + 4 + miny, maxx - minx, maxy - miny);
 }
 
+static const char *sk_base(const char *p)
+{
+    const char *b = p;
+    for (; *p; p++) if (*p == '/') b = p + 1;
+    return b;
+}
+
+static void sk_title(struct sketch *s)
+{
+    char t[48];
+    ksnprintf(t, sizeof t, "%s%s - Sketch", s->dirty ? "*" : "", s->path[0] ? sk_base(s->path) : "Untitled");
+    wm_set_title(s->w, t);
+}
+
+static void sk_set_dirty(struct sketch *s, bool d)
+{
+    if (s->dirty != d) { s->dirty = d; sk_title(s); }
+}
+
+/* the canvas as a 24-bit BMP file */
+static void sk_write(struct sketch *s, const char *path)
+{
+    int w = s->canvas.w, h = s->canvas.h, row = (w * 3 + 3) & ~3;
+    uint32_t size = 54 + (uint32_t)(row * h);
+    uint8_t *b = kzalloc(size);
+    if (!b) return;
+    b[0] = 'B'; b[1] = 'M';
+    *(uint32_t *)(b + 2) = size;
+    *(uint32_t *)(b + 10) = 54;
+    *(uint32_t *)(b + 14) = 40;
+    *(int32_t *)(b + 18) = w;
+    *(int32_t *)(b + 22) = h;
+    *(uint16_t *)(b + 26) = 1;
+    *(uint16_t *)(b + 28) = 24;
+    *(uint32_t *)(b + 34) = (uint32_t)(row * h);
+    *(uint32_t *)(b + 38) = 2835;
+    *(uint32_t *)(b + 42) = 2835;
+    for (int y = 0; y < h; y++) {
+        uint8_t *o = b + 54 + (h - 1 - y) * row;
+        const uint32_t *src = s->canvas.px + y * s->canvas.stride;
+        for (int x = 0; x < w; x++) {
+            o[x * 3] = src[x] & 0xFF;
+            o[x * 3 + 1] = (src[x] >> 8) & 0xFF;
+            o[x * 3 + 2] = (src[x] >> 16) & 0xFF;
+        }
+    }
+    int r = fs_write(path, b, size);
+    kfree(b);
+    if (r) {
+        char m[160];
+        ksnprintf(m, sizeof m, "Couldn't save %s: %s.", path, fs_strerror(r));
+        dialog_alert("Sketch", m);
+        return;
+    }
+    strncpy(s->path, path, sizeof s->path - 1);
+    s->dirty = true;
+    sk_set_dirty(s, false);
+}
+
+static bool sk_load(struct sketch *s, const char *path)
+{
+    void *data;
+    uint32_t size;
+    int r = fs_read(path, &data, &size);
+    const char *why = NULL;
+    if (r) why = fs_strerror(r);
+    uint8_t *b = data;
+    if (!why && (size < 54 || b[0] != 'B' || b[1] != 'M')) why = "not a BMP picture";
+    int32_t w = 0, h = 0;
+    uint16_t bpp = 0;
+    uint32_t off = 0, comp = 0;
+    if (!why) {
+        off = *(uint32_t *)(b + 10);
+        w = *(int32_t *)(b + 18);
+        h = *(int32_t *)(b + 22);
+        bpp = *(uint16_t *)(b + 28);
+        comp = *(uint32_t *)(b + 30);
+        if ((bpp != 24 && bpp != 32) || (comp != 0 && comp != 3) || w <= 0 || h == 0 || w > 4096)
+            why = "only uncompressed 24- or 32-bit BMP pictures are supported";
+    }
+    bool topdown = h < 0;
+    if (topdown) h = -h;
+    int row = (w * (bpp / 8) + 3) & ~3;
+    if (!why && off + (uint32_t)(row * h) > size) why = "the file is cut short";
+    if (why) {
+        char m[200];
+        ksnprintf(m, sizeof m, "Couldn't open %s: %s.", path, why);
+        dialog_alert("Sketch", m);
+        if (!r) kfree(data);
+        return false;
+    }
+    gfx_fill(&s->canvas, 0, 0, s->canvas.w, s->canvas.h, 0xFFFFFF);
+    for (int y = 0; y < h && y < s->canvas.h; y++) {
+        const uint8_t *src = b + off + (topdown ? y : h - 1 - y) * row;
+        uint32_t *dst = s->canvas.px + y * s->canvas.stride;
+        for (int x = 0; x < w && x < s->canvas.w; x++) {
+            const uint8_t *p = src + x * (bpp / 8);
+            dst[x] = (uint32_t)p[2] << 16 | (uint32_t)p[1] << 8 | p[0];
+        }
+    }
+    kfree(data);
+    strncpy(s->path, path, sizeof s->path - 1);
+    s->dirty = true;
+    sk_set_dirty(s, false);
+    wm_invalidate_client(s->w, 4, SK_TOOLBAR + 4, s->canvas.w, s->canvas.h);
+    return true;
+}
+
+static void sk_replace_done(window_t *w, bool ok, const char *text)
+{
+    struct sketch *s = w->app;
+    if (ok) sk_write(s, s->pending);
+}
+
+static void sk_saveas_done(window_t *w, bool ok, const char *text)
+{
+    struct sketch *s = w->app;
+    if (!ok || !text[0]) return;
+    fs_join("/", text, s->pending);
+    size_t n = strlen(s->pending);
+    if (n < 4 || (s->pending[n - 4] != '.' ) || ((s->pending[n - 3] | 32) != 'b'))
+        if (n + 4 < sizeof s->pending) strcpy(s->pending + n, ".bmp");
+    struct fs_info info;
+    if (strcmp(s->pending, s->path) && fs_stat(s->pending, &info) == 0) {
+        char m[200];
+        ksnprintf(m, sizeof m, "%s already exists. Replace it?", s->pending);
+        dialog_confirm(w, "Save", m, sk_replace_done);
+        return;
+    }
+    sk_write(s, s->pending);
+}
+
+static void sk_save_click(struct sketch *s)
+{
+    if (!fs_ready()) {
+        dialog_alert("Sketch", "There's no disk to save to.");
+        return;
+    }
+    if (s->path[0]) {
+        sk_write(s, s->path);
+        return;
+    }
+    char suggestion[64];
+    struct fs_info info;
+    for (int i = 1; i < 1000; i++) {
+        ksnprintf(suggestion, sizeof suggestion, "/Pictures/drawing%d.bmp", i);
+        if (fs_stat(suggestion, &info) != 0) break;
+    }
+    dialog_prompt(s->w, "Save", "Save the picture as:", suggestion, sk_saveas_done);
+}
+
 static void sk_mouse(window_t *w, int x, int y, int ev, int buttons)
 {
     struct sketch *s = w->app;
@@ -80,12 +235,14 @@ static void sk_mouse(window_t *w, int x, int y, int ev, int buttons)
             for (int i = 0; i < 3; i++)
                 if (rect_has(sk_size(i), x, y)) { s->size = i; sk_toolbar(s); return; }
             if (rect_has(sk_clear(s), x, y)) { s->pressed = 1; sk_toolbar(s); }
+            if (rect_has(sk_save(s), x, y)) { s->pressed = 2; sk_toolbar(s); }
             return;
         }
         s->drawing = true;
         s->lx = cx;
         s->ly = cy;
         sk_stroke(s, cx, cy, cx, cy);
+        sk_set_dirty(s, true);
     } else if (ev == MOUSE_MOVE) {
         if (s->drawing) {
             sk_stroke(s, s->lx, s->ly, cx, cy);
@@ -94,11 +251,12 @@ static void sk_mouse(window_t *w, int x, int y, int ev, int buttons)
         }
     } else if (ev == MOUSE_UP) {
         s->drawing = false;
-        if (s->pressed == 1) {
+        int p = s->pressed;
+        if (p) {
             s->pressed = 0;
             sk_toolbar(s);
-            if (rect_has(sk_clear(s), x, y))
-                sk_clear_canvas(s);
+            if (p == 1 && rect_has(sk_clear(s), x, y)) { sk_clear_canvas(s); sk_set_dirty(s, true); }
+            if (p == 2 && rect_has(sk_save(s), x, y)) sk_save_click(s);
         }
     }
 }
@@ -107,15 +265,16 @@ static void sk_key(window_t *w, int k)
 {
     struct sketch *s = w->app;
     if (k >= '1' && k <= '9') { s->color = k - '1'; sk_toolbar(s); }
-    else if (k == 'c' || k == 'C') sk_clear_canvas(s);
+    else if (k == 'c' || k == 'C') { sk_clear_canvas(s); sk_set_dirty(s, true); }
+    else if (k == 19) sk_save_click(s);                /* Ctrl+S */
 }
 
 static void sk_close(window_t *w) { kfree(w->app); }
 
-void sketch_open(void)
+void sketch_open(const char *path)
 {
-    int cw = 6 + 12 * 22 + 12 + 3 * 28 + 80;
-    int ch = 360;
+    int cw = 6 + 12 * 22 + 12 + 3 * 28 + 150;
+    int ch = 380;
     if (ch > fb_height() - 120) ch = fb_height() - 120;
     window_t *w = wm_create("Sketch", cw, ch);
     if (!w)
@@ -134,6 +293,8 @@ void sketch_open(void)
     s->canvas = gfx_sub(&w->client, 4, SK_TOOLBAR + 4, cw - 8, ch - SK_TOOLBAR - 8);
     gfx_fill(&s->canvas, 0, 0, s->canvas.w, s->canvas.h, 0xFFFFFF);
     sk_toolbar(s);
+    sk_title(s);
+    if (path) sk_load(s, path);
     wm_invalidate_client(w, 0, 0, cw, ch);
 }
 
@@ -151,7 +312,7 @@ static rect_t ab_ok(struct about *a) { rect_t r = { a->w->client.w - 98, a->w->c
 static void ab_info(struct about *a)
 {
     surface_t *c = &a->w->client;
-    gfx_fill(c, 100, 64, c->w - 112, 70, COL_FACE);
+    gfx_fill(c, 100, 64, c->w - 112, 92, COL_FACE);
     char line[64];
     uint32_t s = timer_ms() / 1000;
     ksnprintf(line, sizeof line, "Memory:   %u MB free of %u MB", pmm_free_pages() / 256, pmm_ram_kb() / 1024);
@@ -162,7 +323,10 @@ static void ab_info(struct about *a)
     gfx_text(c, 100, 102, line, COL_DARK, 0, true);
     ksnprintf(line, sizeof line, "Windows:  %d open", wm_window_count());
     gfx_text(c, 100, 120, line, COL_DARK, 0, true);
-    wm_invalidate_client(a->w, 100, 64, c->w - 112, 70);
+    if (fs_ready()) ksnprintf(line, sizeof line, "Disk:     %u MB free, FAT32 \"%s\"", fs_free_kb() / 1024, fs_label());
+    else ksnprintf(line, sizeof line, "Disk:     none found");
+    gfx_text(c, 100, 138, line, COL_DARK, 0, true);
+    wm_invalidate_client(a->w, 100, 64, c->w - 112, 92);
 }
 
 static void ab_button(struct about *a)
@@ -209,7 +373,7 @@ static void ab_close(window_t *w) { kfree(w->app); }
 
 void about_open(void)
 {
-    window_t *w = wm_create("About Kestrel", 480, 200);
+    window_t *w = wm_create("About Kestrel", 480, 222);
     if (!w)
         return;
     struct about *a = kzalloc(sizeof *a);

@@ -2,15 +2,100 @@
 """Assemble the Kestrel disk image.
 
 Layout (512-byte sectors):
-  LBA 0        boot sector (mbr.bin)
-  LBA 1-32     stage 2 loader
-  LBA 64+      kernel.bin (flat binary, loaded at 1 MiB)
+  LBA 0          boot sector + partition table
+  LBA 1-32       stage 2 loader
+  LBA 64-2047    kernel (flat binary, loaded at 1 MiB)
+  LBA 2048+      FAT32 partition "KESTREL" (48 MiB), with starter files
+
+The FAT32 partition is made with mkfs.fat and filled with mtools, so it is
+exactly what Windows, macOS and Linux expect on a USB stick.
 """
+import os
 import struct
+import subprocess
 import sys
+import tempfile
 
 KERNEL_LBA = 64
-MIN_SIZE = 2 * 1024 * 1024
+PART_LBA = 2048
+PART_MB = 48
+
+WELCOME = """Welcome to Kestrel!
+
+This file lives on Kestrel's FAT32 disk. If Kestrel is on a USB stick,
+you can also open this file on Windows, macOS, Linux or a phone.
+
+Things to try:
+  - Double-click "Files" on the desktop to browse the disk.
+  - Open this file in Notepad, change it, and press Save.
+  - Draw something in Sketch and save it to the Pictures folder.
+  - In a terminal: ls, cd Documents, cat notes.txt, mkdir, cp, mv, rm.
+
+Have fun!
+"""
+
+NOTES = """Kestrel notes
+=============
+
+Milestone 1: bootloader, kernel, memory, keyboard, shell
+Milestone 2: mouse, windows, taskbar, Sketch
+Milestone 3: disk drivers, FAT32, Files, Notepad
+"""
+
+
+def bmp(width, height, pixel):
+    """24-bit uncompressed BMP; pixel(x, y) -> (r, g, b) with y=0 at the top."""
+    row = (width * 3 + 3) & ~3
+    data = bytearray()
+    for y in range(height - 1, -1, -1):
+        line = bytearray()
+        for x in range(width):
+            r, g, b = pixel(x, y)
+            line += bytes((b, g, r))
+        line += b"\0" * (row - len(line))
+        data += line
+    header = struct.pack("<2sIHHI", b"BM", 54 + len(data), 0, 0, 54)
+    info = struct.pack("<IiiHHIIiiII", 40, width, height, 1, 24, 0, len(data), 2835, 2835, 0, 0)
+    return header + info + bytes(data)
+
+
+LOGO = ["#...........#", ".##.......##.", "..###...###..", "...#######...",
+        "....#####....", ".....###.....", "......#......"]
+
+
+def sample_picture():
+    w, h, scale = 320, 200, 8
+    ox, oy = (w - 13 * scale) // 2, 60
+
+    def px(x, y):
+        k = y / h
+        sky = (int(40 + 120 * k), int(90 + 90 * k), int(160 + 60 * k))
+        if y > 160:
+            return (60, 110 - (y - 160), 70)
+        lx, ly = (x - ox) // scale, (y - oy) // scale
+        if 0 <= lx < 13 and 0 <= ly < 7 and LOGO[ly][lx] == "#" and x >= ox and y >= oy:
+            return (224, 122, 46)
+        return sky
+    return bmp(w, h, px)
+
+
+def make_partition(path):
+    sectors = PART_MB * 2048
+    subprocess.run(["mkfs.fat", "-C", "-F", "32", "-s", "1", "-S", "512", "-n", "KESTREL",
+                    "-h", str(PART_LBA), "-i", "4B53544C", path, str(sectors // 2)],
+                   check=True, stdout=subprocess.DEVNULL)
+    env = dict(os.environ, MTOOLS_SKIP_CHECK="1")
+    with tempfile.TemporaryDirectory() as tmp:
+        def put(name, data, dest):
+            src = os.path.join(tmp, name)
+            with open(src, "wb") as f:
+                f.write(data)
+            subprocess.run(["mcopy", "-i", path, src, dest], check=True, env=env)
+        subprocess.run(["mmd", "-i", path, "::/Documents", "::/Pictures"], check=True, env=env)
+        put("Welcome to Kestrel.txt", WELCOME.replace("\n", "\r\n").encode(), "::/")
+        put("notes.txt", NOTES.replace("\n", "\r\n").encode(), "::/Documents/")
+        put("Kestrel at dusk.bmp", sample_picture(), "::/Pictures/")
+    return sectors
 
 
 def main():
@@ -21,23 +106,31 @@ def main():
 
     assert len(mbr) == 512, "boot sector must be 512 bytes"
     assert len(s2) <= 32 * 512, f"stage 2 too big ({len(s2)} bytes)"
-
     ksec = (len(kernel) + 511) // 512
+    assert KERNEL_LBA + ksec <= PART_LBA, f"kernel too big ({ksec} sectors)"
     struct.pack_into("<I", s2, 4, ksec)
     struct.pack_into("<I", s2, 8, KERNEL_LBA)
 
-    size = max(MIN_SIZE, (KERNEL_LBA + ksec) * 512)
-    size = (size + 0xFFFFF) & ~0xFFFFF          # round up to 1 MiB
-    total_sectors = size // 512
-    struct.pack_into("<I", mbr, 446 + 12, total_sectors - KERNEL_LBA)
+    with tempfile.TemporaryDirectory() as tmp:
+        part = os.path.join(tmp, "part.img")
+        psec = make_partition(part)
+        pdata = open(part, "rb").read()
 
-    img = bytearray(size)
+    # partition entry 1: active FAT32 (LBA)
+    entry = struct.pack("<B3sB3sII", 0x80, b"\xfe\xff\xff", 0x0C, b"\xfe\xff\xff", PART_LBA, psec)
+    mbr[446:462] = entry
+    mbr[462:510] = bytes(48)
+
+    img = bytearray(PART_LBA * 512)
     img[0:512] = mbr
     img[512:512 + len(s2)] = s2
     img[KERNEL_LBA * 512:KERNEL_LBA * 512 + len(kernel)] = kernel
     with open(out_path, "wb") as f:
         f.write(img)
-    print(f"{out_path}: {size // 1024} KiB, kernel {len(kernel)} bytes ({ksec} sectors)")
+        f.write(pdata)
+    total = len(img) + len(pdata)
+    print(f"{out_path}: {total // (1024 * 1024)} MiB, kernel {len(kernel)} bytes ({ksec} sectors), "
+          f"FAT32 partition {PART_MB} MiB")
 
 
 if __name__ == "__main__":

@@ -12,13 +12,18 @@ static void timer_irq(struct regs *r)
     ticks++;
 }
 
-void timer_init(uint32_t freq)
+void timer_restore_rate(void)
 {
-    hz = freq;
-    uint32_t div = PIT_FREQ / freq;
+    uint32_t div = PIT_FREQ / hz;
     outb(0x43, 0x36);              /* channel 0, lo/hi, mode 3 */
     outb(0x40, div & 0xFF);
     outb(0x40, (div >> 8) & 0xFF);
+}
+
+void timer_init(uint32_t freq)
+{
+    hz = freq;
+    timer_restore_rate();
     irq_install(0, timer_irq);
     pic_unmask(0);
 }

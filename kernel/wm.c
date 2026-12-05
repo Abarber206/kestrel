@@ -119,12 +119,14 @@ static void draw_cursor(surface_t *scr, rect_t clip)
 /* ------------------------------------------------------------------ */
 static const struct { const char *label; int app; } icons[] = {
     { "Terminal", APP_TERMINAL },
+    { "Files", APP_FILES },
+    { "Notepad", APP_NOTEPAD },
     { "Sketch", APP_SKETCH },
     { "About", APP_ABOUT },
 };
 #define NICONS ((int)(sizeof icons / sizeof icons[0]))
 
-static rect_t icon_rect(int i) { rect_t r = { 6, 12 + i * 76, 76, 66 }; return r; }
+static rect_t icon_rect(int i) { rect_t r = { 6, 10 + i * 72, 76, 64 }; return r; }
 
 static void icon_art(surface_t *s, int app, int x, int y)
 {
@@ -150,6 +152,21 @@ static void icon_art(surface_t *s, int app, int x, int y)
         gfx_disc(s, x + 19, y + 20, 3, 0x2E6FD8);
         gfx_line(s, x + 7, y + 29, x + 27, y + 9, 1, COL_ACCENT);
         gfx_disc(s, x + 7, y + 29, 1, COL_DARK);
+        break;
+    case APP_FILES:
+        gfx_fill(s, x + 2, y + 6, 12, 4, 0xC8962E);
+        gfx_fill(s, x + 2, y + 9, 28, 19, 0xE8B84A);
+        gfx_fill(s, x + 2, y + 9, 28, 2, 0xF6D77E);
+        gfx_hline(s, x + 2, y + 27, 28, 0x8A6418);
+        gfx_vline(s, x + 29, y + 9, 19, 0x8A6418);
+        gfx_fill(s, x + 6, y + 13, 20, 12, 0xF3C95C);
+        break;
+    case APP_NOTEPAD:
+        gfx_fill(s, x + 5, y + 2, 22, 28, 0xFFFFFF);
+        gfx_bevel(s, x + 5, y + 2, 22, 28, false);
+        for (int i = 0; i < 6; i++)
+            gfx_hline(s, x + 9, y + 8 + i * 3, i == 5 ? 8 : 14, 0x5577AA);
+        gfx_fill(s, x + 5, y + 2, 22, 3, 0x4B86C7);
         break;
     case APP_ABOUT:
         gfx_disc(s, x + 16, y + 16, 13, 0x1F4E9C);
@@ -198,7 +215,7 @@ static void select_icon(int i)
         return;
     icon_sel = i;
     render_wallpaper();
-    rect_t r = { 0, 0, 90, 12 + NICONS * 76 };
+    rect_t r = { 0, 0, 90, 10 + NICONS * 72 };
     mark(r);
 }
 
@@ -326,9 +343,11 @@ static void render_taskbar(void)
     mark(whole);
 }
 
-enum { ACT_TERM, ACT_SKETCH, ACT_ABOUT, ACT_SEP, ACT_RESTART, ACT_SHUTDOWN };
+enum { ACT_TERM, ACT_FILES, ACT_NOTEPAD, ACT_SKETCH, ACT_ABOUT, ACT_SEP, ACT_RESTART, ACT_SHUTDOWN };
 static const struct { const char *label; int act; } menu_items[] = {
     { "Terminal", ACT_TERM },
+    { "Files", ACT_FILES },
+    { "Notepad", ACT_NOTEPAD },
     { "Sketch", ACT_SKETCH },
     { "About Kestrel", ACT_ABOUT },
     { "", ACT_SEP },
@@ -402,6 +421,8 @@ static void menu_action(int i)
 {
     switch (menu_items[i].act) {
     case ACT_TERM: wm_launch(APP_TERMINAL); break;
+    case ACT_FILES: wm_launch(APP_FILES); break;
+    case ACT_NOTEPAD: wm_launch(APP_NOTEPAD); break;
     case ACT_SKETCH: wm_launch(APP_SKETCH); break;
     case ACT_ABOUT: wm_launch(APP_ABOUT); break;
     case ACT_RESTART: reboot();
@@ -455,6 +476,7 @@ void wm_focus(window_t *w)
 window_t *wm_create(const char *title, int cw, int ch)
 {
     static int cascade;
+    static uint32_t next_id = 1;
     if (nwin >= MAXWIN)
         return NULL;
     window_t *w = kzalloc(sizeof *w);
@@ -470,6 +492,7 @@ window_t *wm_create(const char *title, int cw, int ch)
     w->client = gfx_sub(&w->surf, BORDER, CLIENT_Y, cw, ch);
     gfx_fill(&w->client, 0, 0, cw, ch, COL_FACE);
     strncpy(w->title, title, sizeof w->title - 1);
+    w->id = next_id++;
 
     int step = cascade++ % 8;
     w->x = 96 + step * 26;
@@ -543,9 +566,41 @@ void wm_launch(int app)
 {
     switch (app) {
     case APP_TERMINAL: term_open(true); break;
-    case APP_SKETCH: sketch_open(); break;
+    case APP_FILES: files_open("/"); break;
+    case APP_NOTEPAD: notepad_open(NULL); break;
+    case APP_SKETCH: sketch_open(NULL); break;
     case APP_ABOUT: about_open(); break;
     }
+}
+
+window_t *wm_find(uint32_t id)
+{
+    for (int i = 0; i < nwin; i++)
+        if (zorder[i]->id == id && !zorder[i]->closing)
+            return zorder[i];
+    return NULL;
+}
+
+void wm_move(window_t *w, int x, int y)
+{
+    if (!w->minimized && !w->closing) mark(win_rect(w));
+    w->x = x;
+    w->y = y;
+    if (!w->minimized && !w->closing) mark(win_rect(w));
+}
+
+void wm_center(window_t *w)
+{
+    int x = (sw - w->w) / 2, y = (sh - TASKBAR_H - w->h) / 2;
+    wm_move(w, x < 0 ? 0 : x, y < 0 ? 0 : y);
+}
+
+void wm_set_title(window_t *w, const char *title)
+{
+    strncpy(w->title, title, sizeof w->title - 1);
+    w->title[sizeof w->title - 1] = 0;
+    redraw_frame(w);
+    render_taskbar();
 }
 
 /* ------------------------------------------------------------------ */
@@ -609,6 +664,21 @@ static void mouse_down(void)
         drag_mode = DRAG_CLIENT;
         drag_win = w;
         client_event(w, MOUSE_DOWN);
+        {
+            static uint32_t last_ms, last_id;
+            static int lx0, ly0;
+            uint32_t now = timer_ms();
+            int ddx = mx - lx0, ddy = my - ly0;
+            if (w->id == last_id && now - last_ms < 500 && ddx * ddx + ddy * ddy < 144) {
+                client_event(w, MOUSE_DBL);
+                last_id = 0;
+            } else {
+                last_id = w->id;
+                last_ms = now;
+                lx0 = mx;
+                ly0 = my;
+            }
+        }
         return;
     }
 

@@ -5,7 +5,7 @@ usage: qemu_test.py IMAGE OUTDIR step [step ...]
 steps:  wait:SECONDS   shot:NAME   type:TEXT (use \\n for Enter)   key:NAME
         abs:X,Y (absolute pointer, screen pixels)   down / up / click / dclick (left button)
         rel:DX,DY (PS/2 relative move)   pdown / pup / pclick (PS/2 button)
-env:    QEMU_MEM (MB), QEMU_MACHINE (e.g. pc,vmport=off), SCREEN (WxH for abs scaling)
+env:    QEMU_DISK (ide|ahci|usb), QEMU_MEM (MB), QEMU_MACHINE (e.g. pc,vmport=off), SCREEN (WxH for abs scaling)
 """
 import json
 import os
@@ -103,8 +103,17 @@ def main():
         os.unlink(qsock)
     machine = os.environ.get("QEMU_MACHINE")
     sw, sh = (int(v) for v in os.environ.get("SCREEN", "800x600").split("x"))
+    disk = os.environ.get("QEMU_DISK", "ide")
+    if disk == "ahci":
+        drive = ["-device", "ahci,id=ahci", "-drive", f"id=d0,file={image},format=raw,if=none",
+                 "-device", "ide-hd,drive=d0,bus=ahci.0"]
+    elif disk == "usb":
+        drive = ["-device", "qemu-xhci", "-drive", f"id=d0,file={image},format=raw,if=none",
+                 "-device", "usb-storage,drive=d0,bootindex=0"]
+    else:
+        drive = ["-drive", f"file={image},format=raw"]
     qemu = subprocess.Popen([
-        "qemu-system-i386", "-drive", f"file={image},format=raw", "-m", os.environ.get("QEMU_MEM", "128"),
+        "qemu-system-i386", *drive, "-m", os.environ.get("QEMU_MEM", "128"),
         "-serial", f"file:{serial}", "-display", "none", "-no-reboot",
         "-monitor", f"unix:{sock},server,nowait", "-qmp", f"unix:{qsock},server,nowait",
     ] + (["-machine", machine] if machine else []))

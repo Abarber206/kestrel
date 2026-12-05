@@ -168,6 +168,7 @@ term_t *term_open(bool start_shell)
     t->rows = rows;
     t->fg = t->text_color = 0xD8D8D8;
     t->bg = TERM_BG;
+    strcpy(t->cwd, "/");
     gfx_bevel(&w->client, 0, 0, w->client.w, w->client.h, false);
     t->text = gfx_sub(&w->client, 2, 2, cols * 8, rows * 16);
     gfx_fill(&t->text, 0, 0, cols * 8, rows * 16, t->bg);

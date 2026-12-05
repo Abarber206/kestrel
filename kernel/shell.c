@@ -28,9 +28,18 @@ static void prompt(term_t *t)
     color(C_PROMPT);
     kprintf("kestrel");
     color(C_DIM);
+    kprintf(":");
+    color(0x8AB4FF);
+    kprintf("%s", t->cwd);
+    color(C_DIM);
     kprintf("> ");
     text_color();
 }
+
+void cmd_ls(int, char **); void cmd_cd(int, char **); void cmd_pwd(int, char **);
+void cmd_cat(int, char **); void cmd_mkdir(int, char **); void cmd_rm(int, char **);
+void cmd_cp(int, char **); void cmd_mv(int, char **); void cmd_write(int, char **);
+void cmd_df(int, char **); void cmd_files(int, char **); void cmd_notepad(int, char **);
 
 static void add_history(const char *line)
 {
@@ -229,7 +238,16 @@ static void cmd_term(int argc, char **argv)
     g_term_out = self;
 }
 
-static void cmd_sketch(int argc, char **argv) { sketch_open(); }
+static void cmd_sketch(int argc, char **argv)
+{
+    if (argc > 1) {
+        char path[256];
+        fs_join(g_term_out->cwd, argv[1], path);
+        sketch_open(path);
+    } else {
+        sketch_open(NULL);
+    }
+}
 static void cmd_aboutwin(int argc, char **argv) { about_open(); }
 static void cmd_exit(int argc, char **argv) { wm_close(g_term_out->win); }
 
@@ -273,9 +291,24 @@ static const struct command commands[] = {
     { "color",    "change the text color",                   cmd_color },
     { "chars",    "show every character in the font",        cmd_chars },
     { "history",  "commands you've typed (Up/Down recall)",  cmd_history },
+    { "ls",       "list a folder (also: dir)",               cmd_ls },
+    { "dir",      NULL,                                      cmd_ls },
+    { "cd",       "change folder: cd Documents, cd .., cd /", cmd_cd },
+    { "pwd",      "show the current folder",                 cmd_pwd },
+    { "cat",      "show a text file (also: type)",           cmd_cat },
+    { "type",     NULL,                                      cmd_cat },
+    { "mkdir",    "make a folder",                           cmd_mkdir },
+    { "rm",       "delete a file or empty folder (also: del)", cmd_rm },
+    { "del",      NULL,                                      cmd_rm },
+    { "cp",       "copy a file: cp notes.txt backup.txt",    cmd_cp },
+    { "mv",       "move or rename: mv old.txt new.txt",      cmd_mv },
+    { "write",    "write text to a file: write hi.txt Hello", cmd_write },
+    { "df",       "disk and free space",                     cmd_df },
+    { "files",    "open the Files window",                   cmd_files },
+    { "notepad",  "open Notepad: notepad [file]",            cmd_notepad },
     { "windows",  "list open windows",                       cmd_windows },
     { "term",     "open another terminal",                   cmd_term },
-    { "sketch",   "open the Sketch app",                     cmd_sketch },
+    { "sketch",   "open Sketch: sketch [picture.bmp]",       cmd_sketch },
     { "info",     "open the About window",                   cmd_aboutwin },
     { "exit",     "close this terminal",                     cmd_exit },
     { "crash",    "crash on purpose to see the error screen", cmd_crash },
@@ -286,8 +319,10 @@ static const struct command commands[] = {
 
 static void cmd_help(int argc, char **argv)
 {
-    kprintf("Commands:\n");
+    kprintf("Commands (put names with spaces in \"quotes\"):\n");
     for (int i = 0; i < NCOMMANDS; i++) {
+        if (!commands[i].help)
+            continue;
         color(C_HEAD);
         kprintf("  %-10s", commands[i].name);
         text_color();
@@ -303,8 +338,13 @@ static void execute(char *line)
     while (*p && argc < 16) {
         while (*p == ' ') p++;
         if (!*p) break;
-        argv[argc++] = p;
-        while (*p && *p != ' ') p++;
+        if (*p == '"') {
+            argv[argc++] = ++p;
+            while (*p && *p != '"') p++;
+        } else {
+            argv[argc++] = p;
+            while (*p && *p != ' ') p++;
+        }
         if (*p) *p++ = 0;
     }
     if (argc == 0)
@@ -337,8 +377,8 @@ void shell_start(term_t *t)
     kprintf("%ux%u display, %u MB RAM, %s\n", g_boot.fb_width, g_boot.fb_height, pmm_ram_kb() / 1024,
             brand[0] ? brand : vendor);
     text_color();
-    kprintf("Type 'help' for commands. Double-click the desktop icons or use\n");
-    kprintf("the Kestrel menu (F1) to open apps.\n\n");
+    kprintf("Type 'help' for commands, or 'ls' to look at the disk. Double-click\n");
+    kprintf("the desktop icons or use the Kestrel menu (F1) to open apps.\n\n");
     t->len = 0;
     t->hpos = hist_count;
     prompt(t);

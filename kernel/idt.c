@@ -36,18 +36,49 @@ void idt_init(void)
 }
 
 /* ---- 8259 PIC: remap IRQ 0-15 to vectors 32-47 ---- */
-void pic_init(void)
+static uint8_t bios_mask1 = 0xB8, bios_mask2 = 0x8F, kmask1, kmask2;
+static bool masks_saved;
+
+static void pic_program(uint8_t off1, uint8_t off2, uint8_t m1, uint8_t m2)
 {
     outb(0x20, 0x11); io_wait();
     outb(0xA0, 0x11); io_wait();
-    outb(0x21, 0x20); io_wait();   /* master offset 32 */
-    outb(0xA1, 0x28); io_wait();   /* slave offset 40  */
+    outb(0x21, off1); io_wait();
+    outb(0xA1, off2); io_wait();
     outb(0x21, 0x04); io_wait();
     outb(0xA1, 0x02); io_wait();
     outb(0x21, 0x01); io_wait();
     outb(0xA1, 0x01); io_wait();
-    outb(0x21, 0xFB);              /* everything masked except the cascade */
-    outb(0xA1, 0xFF);
+    outb(0x21, m1);
+    outb(0xA1, m2);
+}
+
+void pic_init(void)
+{
+    if (!masks_saved) {                /* remember the BIOS's setup for BIOS calls */
+        bios_mask1 = inb(0x21);
+        bios_mask2 = inb(0xA1);
+        masks_saved = true;
+    }
+    pic_program(0x20, 0x28, 0xFB, 0xFF);   /* everything masked except the cascade */
+}
+
+/* Put the PIC (and timer rate) back the way the BIOS expects, around a
+ * BIOS call. Keyboard and mouse stay masked so their bytes wait for us. */
+void pic_bios_mode(void)
+{
+    kmask1 = inb(0x21);
+    kmask2 = inb(0xA1);
+    pic_program(0x08, 0x70, (bios_mask1 | 0x02) & ~0x04, bios_mask2 | 0x10);
+    outb(0x43, 0x36);                  /* BIOS timer rate, 18.2 Hz */
+    outb(0x40, 0);
+    outb(0x40, 0);
+}
+
+void pic_kernel_mode(void)
+{
+    pic_program(0x20, 0x28, kmask1, kmask2);
+    timer_restore_rate();
 }
 
 void pic_unmask(int irq)

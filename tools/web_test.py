@@ -15,11 +15,37 @@ ROOT = sys.argv[1] if len(sys.argv) > 1 else "build/web"
 OUT = sys.argv[2] if len(sys.argv) > 2 else "/tmp/web"
 
 
+SERVED = {"bytes": 0, "ranges": 0}
+
+
 class Quiet(http.server.SimpleHTTPRequestHandler):
+    """Static files with HTTP Range support (like GitHub Pages)."""
     extensions_map = {**http.server.SimpleHTTPRequestHandler.extensions_map, ".wasm": "application/wasm"}
 
     def log_message(self, *a):
         pass
+
+    def do_GET(self):
+        rng = self.headers.get("Range")
+        path = self.translate_path(self.path)
+        if not rng or not os.path.isfile(path):
+            return super().do_GET()
+        size = os.path.getsize(path)
+        start, _, end = rng.replace("bytes=", "").partition("-")
+        start = int(start)
+        end = min(int(end) if end else size - 1, size - 1)
+        with open(path, "rb") as f:
+            f.seek(start)
+            data = f.read(end - start + 1)
+        SERVED["bytes"] += len(data)
+        SERVED["ranges"] += 1
+        self.send_response(206)
+        self.send_header("Content-Type", "application/octet-stream")
+        self.send_header("Content-Range", f"bytes {start}-{end}/{size}")
+        self.send_header("Content-Length", str(len(data)))
+        self.send_header("Accept-Ranges", "bytes")
+        self.end_headers()
+        self.wfile.write(data)
 
 
 def to_page(page, x, y):
@@ -68,40 +94,25 @@ def main():
         page = ctx.new_page()
         boot(page, url, errors)
         cdp = ctx.new_cdp_session(page)
+        print(f"after boot: {SERVED['ranges']} disk range requests, {SERVED['bytes'] // 1024} KB of the disk")
 
-        tap(page, 43, 110); time.sleep(0.08); tap(page, 43, 110)      # double-tap Sketch
+        tap(page, 43, 100); time.sleep(0.08); tap(page, 43, 100)      # double-tap Files
+        time.sleep(1.5)
+        tap(page, 200, 197); time.sleep(0.08); tap(page, 200, 197)    # double-tap the Welcome file
+        time.sleep(1.5)
+        page.fill("#line", "Typed on a phone!")                        # into Notepad
+        page.click("button[type=submit]")
         time.sleep(1.0)
-        touch_drag(cdp, page, [(200, 250), (240, 230), (290, 270), (340, 300), (390, 260), (430, 300)])
-        touch_drag(cdp, page, [(300, 57), (320, 120), (340, 180)])     # drag Sketch by its title bar
-        page.screenshot(path=f"{OUT}/phone_sketch.png", full_page=True)
-        tap(page, 40, 585)                                            # Kestrel menu
-        time.sleep(0.6)
-        page.screenshot(path=f"{OUT}/phone_menu.png", clip={"x": 0, "y": 0, "width": 390, "height": 420})
-        tap(page, 60, 498)                                            # About Kestrel
-        time.sleep(0.8)
-        page.screenshot(path=f"{OUT}/phone_about.png", clip={"x": 0, "y": 0, "width": 390, "height": 420})
+        tap(page, 220, 114)                                            # Notepad's Save button
+        time.sleep(1.5)
+        page.screenshot(path=f"{OUT}/phone_notepad.png", full_page=True)
+        tap(page, 43, 244); time.sleep(0.08); tap(page, 43, 244)      # Sketch
+        time.sleep(1.0)
+        touch_drag(cdp, page, [(260, 260), (300, 240), (350, 280), (400, 250)])
+        page.screenshot(path=f"{OUT}/phone_sketch.png", clip={"x": 0, "y": 0, "width": 390, "height": 420})
+        print(f"total: {SERVED['ranges']} disk range requests, {SERVED['bytes'] // 1024} KB of the disk")
         print("phone errors:", errors or "none")
         ctx.close()
-
-        # ---- desktop with a mouse ----
-        errors = []
-        ctx = browser.new_context(viewport={"width": 1100, "height": 900})
-        page = ctx.new_page()
-        boot(page, url, errors)
-        page.mouse.dblclick(*to_page(page, 43, 34))                    # open a second terminal
-        time.sleep(1.0)
-        page.keyboard.type("windows\n", delay=50)
-        time.sleep(1.0)
-        x0, y0 = to_page(page, 260, 57)                                # drag the new terminal
-        page.mouse.move(x0, y0)
-        page.mouse.down()
-        for i in range(1, 11):
-            page.mouse.move(x0 + i * 6, y0 + i * 9)
-            time.sleep(0.03)
-        page.mouse.up()
-        time.sleep(0.6)
-        page.screenshot(path=f"{OUT}/desktop.png")
-        print("desktop errors:", errors or "none")
         browser.close()
     httpd.shutdown()
 

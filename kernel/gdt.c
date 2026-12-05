@@ -18,7 +18,7 @@ struct tss_entry {
     uint16_t trap, iomap_base;
 } __attribute__((packed));
 
-static struct gdt_entry gdt[6];
+static struct gdt_entry gdt[8];
 static struct tss_entry tss;
 
 static void set_gate(int i, uint32_t base, uint32_t limit, uint8_t access, uint8_t gran)
@@ -43,6 +43,8 @@ void gdt_init(void)
     tss.ss0 = 0x10;
     tss.iomap_base = sizeof tss;
     set_gate(5, (uint32_t)&tss, sizeof(tss) - 1, 0x89, 0x00);   /* 0x28 TSS */
+    set_gate(6, 0, 0xFFFF, 0x9A, 0x00);    /* 0x30 16-bit code, for BIOS calls */
+    set_gate(7, 0, 0xFFFF, 0x92, 0x00);    /* 0x38 16-bit data, for BIOS calls */
 
     struct gdt_ptr p = { sizeof(gdt) - 1, (uint32_t)gdt };
     __asm__ volatile (

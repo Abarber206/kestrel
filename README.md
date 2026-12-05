@@ -1,10 +1,32 @@
-# Kestrel OS 0.2
+# Kestrel OS 0.3
 
 A hobby operating system written from scratch for 32-bit x86 PCs, aiming
 for a late-90s desktop feel. It boots with its own bootloader into a
-windowed desktop with a mouse, a taskbar, terminals and a paint app.
+windowed desktop with a mouse, a taskbar, terminals, a file browser, a
+text editor and a paint app, and saves files to a FAT32 disk.
 
 **Try it in your browser:** https://abarber206.github.io/kestrel/
+
+## Milestone 3: disks and files
+
+- **Disk drivers**: an IDE/ATA PIO driver for emulators and older PCs, and
+  a real-mode BIOS thunk (`kernel/realmode.asm`) that calls INT 13h from
+  protected mode. That reaches USB sticks, AHCI/SATA and NVMe disks on real
+  PCs. Kestrel only ever touches the disk it booted from: the ATA driver is
+  used only if its first sectors match what the BIOS returns for the boot
+  drive.
+- **FAT32 file system** (`kernel/fat.c`): long file names, folders, read,
+  write, copy, move/rename, delete, free space, with a write-back sector
+  cache flushed after every operation. The disk image has a 48 MiB FAT32
+  partition, so a Kestrel USB stick also opens on Windows, macOS and Linux.
+- **Terminal file commands**: `ls cd pwd cat mkdir rm cp mv write df`, plus
+  `files` and `notepad`. Put names with spaces in "quotes".
+- **Files**: a file browser with Up, New Folder, Rename and Delete,
+  double-click to open folders, text files (Notepad) and BMP pictures
+  (Sketch). It refreshes when anything changes the disk.
+- **Notepad**: a text editor with New, Open, Save, Save As (Ctrl+S, Ctrl+O).
+- **Sketch** saves and opens 24-bit BMP pictures.
+- **Dialogs**: text prompts, Yes/No confirmations and messages.
 
 ## Milestone 2: mouse and windows
 
@@ -38,7 +60,8 @@ windowed desktop with a mouse, a taskbar, terminals and a paint app.
 
 ## Build
 
-Needs `gcc` (with 32-bit support), `nasm`, `binutils` and `python3`.
+Needs `gcc` (with 32-bit support), `nasm`, `binutils`, `python3`, and
+`dosfstools` + `mtools` to build the FAT32 partition.
 
     make            # -> build/kestrel.img (a raw disk image)
     make run        # boot it in QEMU
@@ -50,6 +73,8 @@ Needs `gcc` (with 32-bit support), `nasm`, `binutils` and `python3`.
   `qemu-img convert -O vdi kestrel.img kestrel.vdi`, then attach it as a disk.
 - **Real PC**: write `kestrel.img` to a USB stick with balenaEtcher or Rufus
   (DD mode) and boot it in legacy/BIOS (CSM) mode. This erases the stick.
+  Files you save in Kestrel stay on the stick, and the stick's KESTREL
+  partition opens on other computers too.
 - **Browser**: `make web` builds `build/web/`, which runs Kestrel in the
   [v86](https://github.com/copy/v86) emulator. Serve that folder over HTTP
   (for example GitHub Pages, or `python3 -m http.server`). It needs the v86
@@ -62,7 +87,8 @@ Needs `gcc` (with 32-bit support), `nasm`, `binutils` and `python3`.
 |---|---|
 | 0 | boot sector + partition table |
 | 1-32 | stage 2 loader |
-| 64+ | kernel (flat binary, loaded at 0x100000) |
+| 64-2047 | kernel (flat binary, loaded at 0x100000) |
+| 2048+ | FAT32 partition "KESTREL", 48 MiB |
 
 ## Memory layout
 
@@ -76,14 +102,15 @@ Needs `gcc` (with 32-bit support), `nasm`, `binutils` and `python3`.
 
 ## Testing tools
 
-- `tools/qemu_test.py` boots the image in headless QEMU, types commands and
-  takes screenshots.
+- `tools/qemu_test.py` boots the image in headless QEMU, types commands,
+  drives the mouse and takes screenshots. `QEMU_DISK=ahci` or `QEMU_DISK=usb`
+  boots from an AHCI disk or a USB stick, like a real PC.
 - `tools/v86_test.mjs` does the same in v86 under Node.
 - `tools/web_test.py` drives the browser version in headless Chrome, as a
   touchscreen phone and as a desktop with a mouse.
 
 ## Next milestones
 
-1. A file system on the disk and a file browser
-2. Multitasking and user-mode programs
-3. Apps: text editor, calculator, a game; resizable windows
+1. Multitasking and user-mode programs loaded from the disk
+2. Keep browser-version files between visits (save the disk to browser storage)
+3. More apps (calculator, a game), resizable windows, wallpaper settings

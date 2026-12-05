@@ -7,8 +7,10 @@
 #include <stdbool.h>
 #include <stdarg.h>
 
+struct fs_info;
+
 #define OS_NAME    "Kestrel"
-#define OS_VERSION "0.2"
+#define OS_VERSION "0.3"
 
 /* ------------------------------------------------------------------ */
 /* Boot info written by stage 2 at 0x5000                              */
@@ -89,6 +91,32 @@ void irq_install(int irq, irq_handler_t h);
 void pic_init(void);
 void pic_unmask(int irq);
 void pic_mask(int irq);
+void pic_bios_mode(void);
+void pic_kernel_mode(void);
+
+/* bios.c - real-mode BIOS calls */
+struct bios_regs {
+    uint32_t eax, ebx, ecx, edx, esi, edi, ebp;
+    uint16_t ds, es;
+    uint32_t eflags;
+} __attribute__((packed));
+#define BIOS_BOUNCE 0x10000u            /* 64 KiB low-memory transfer buffer */
+#define BIOS_SCRATCH 0x7E00u            /* 512 bytes for small BIOS structures */
+void bios_init(void);
+void bios_int(uint8_t n, struct bios_regs *r);
+
+/* ata.c - IDE disk, PIO mode */
+bool ata_init(void);
+uint32_t ata_sectors(void);
+bool ata_read(uint32_t lba, uint32_t count, void *buf);
+bool ata_write(uint32_t lba, uint32_t count, const void *buf);
+
+/* disk.c - the boot disk, through ATA or the BIOS */
+bool disk_init(void);
+bool disk_read(uint32_t lba, uint32_t count, void *buf);
+bool disk_write(uint32_t lba, uint32_t count, const void *buf);
+const char *disk_driver(void);
+uint32_t disk_sectors(void);
 
 /* panic.c */
 void panic(const char *msg) __attribute__((noreturn));
@@ -98,6 +126,7 @@ void halt_forever(void) __attribute__((noreturn));
 
 /* timer.c */
 void timer_init(uint32_t hz);
+void timer_restore_rate(void);
 uint32_t timer_ticks(void);
 uint32_t timer_hz(void);
 uint32_t timer_ms(void);
@@ -224,7 +253,7 @@ const char *mouse_kind(void);
 void keyboard_byte(uint8_t sc);
 
 /* wm.c - window manager */
-enum { MOUSE_DOWN, MOUSE_MOVE, MOUSE_UP };
+enum { MOUSE_DOWN, MOUSE_MOVE, MOUSE_UP, MOUSE_DBL };
 typedef struct window window_t;
 struct window {
     int x, y, w, h;                /* outer rectangle, screen coordinates */
@@ -232,13 +261,14 @@ struct window {
     surface_t surf;                /* the whole window, frame included */
     surface_t client;              /* view of the client area inside surf */
     bool minimized, closing;
+    uint32_t id;
     void *app;
     void (*on_key)(window_t *w, int key);
     void (*on_mouse)(window_t *w, int x, int y, int event, int buttons);
     void (*on_tick)(window_t *w, uint32_t now_ms);
     void (*on_close)(window_t *w);
 };
-enum { APP_TERMINAL, APP_SKETCH, APP_ABOUT };
+enum { APP_TERMINAL, APP_FILES, APP_NOTEPAD, APP_SKETCH, APP_ABOUT };
 void wm_init(void);
 void wm_run(void) __attribute__((noreturn));
 window_t *wm_create(const char *title, int client_w, int client_h);
@@ -250,6 +280,10 @@ void wm_present(void);
 int wm_window_count(void);
 window_t *wm_window_at_index(int i);
 void wm_launch(int app);
+window_t *wm_find(uint32_t id);
+void wm_set_title(window_t *w, const char *title);
+void wm_move(window_t *w, int x, int y);
+void wm_center(window_t *w);
 void wm_screen_lost(void);
 
 /* term.c - a terminal in a window */
@@ -264,6 +298,7 @@ struct term {
     char line[128];
     int len, hpos;
     int dx0, dy0, dx1, dy1;
+    char cwd[256];
 };
 extern term_t *g_term_out;
 term_t *term_open(bool start_shell);
@@ -276,10 +311,50 @@ void term_flush(term_t *t);
 void shell_start(term_t *t);
 void shell_key(term_t *t, int key);
 
-/* apps.c */
-void sketch_open(void);
+/* apps */
+void sketch_open(const char *path);
 void about_open(void);
+void files_open(const char *path);
+void notepad_open(const char *path);
+void fs_sort_entries(struct fs_info *a, int n);
+void fs_format_size(uint32_t bytes, char *out, size_t n);
+typedef void (*dialog_cb)(window_t *owner, bool ok, const char *text);
+void dialog_prompt(window_t *owner, const char *title, const char *msg, const char *initial, dialog_cb cb);
+void dialog_confirm(window_t *owner, const char *title, const char *msg, dialog_cb cb);
+void dialog_alert(const char *title, const char *msg);
 void shutdown_screen(void) __attribute__((noreturn));
+
+/* fat.c - FAT32 file system on the boot disk (paths are absolute) */
+#define FS_ENOENT    -1
+#define FS_EEXIST    -2
+#define FS_ENOTDIR   -3
+#define FS_EISDIR    -4
+#define FS_ENOSPC    -5
+#define FS_EIO       -6
+#define FS_EINVAL    -7
+#define FS_ENOTEMPTY -8
+#define FS_ENOFS     -9
+struct fs_info {
+    char name[256];
+    uint32_t size;
+    bool is_dir;
+    uint16_t date, time;           /* FAT format */
+};
+bool fs_mount(void);
+bool fs_ready(void);
+const char *fs_label(void);
+uint32_t fs_total_kb(void);
+uint32_t fs_free_kb(void);
+void fs_join(const char *cwd, const char *path, char *out);   /* out: 256 bytes */
+int fs_stat(const char *path, struct fs_info *out);
+int fs_list(const char *path, struct fs_info *out, int max);
+int fs_read(const char *path, void **data, uint32_t *size);  /* kmalloc'd, NUL-terminated */
+int fs_write(const char *path, const void *data, uint32_t size);
+int fs_mkdir(const char *path);
+int fs_remove(const char *path);
+int fs_rename(const char *from, const char *to);
+const char *fs_strerror(int err);
+uint32_t fs_generation(void);                 /* bumps whenever the disk changes */
 
 /* rtc.c */
 struct rtc_time { int year, month, day, hour, minute, second; };

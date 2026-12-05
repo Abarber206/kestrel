@@ -13,7 +13,7 @@ LDFLAGS := -m elf_i386 -T kernel/linker.ld -nostdlib -z noexecstack --no-warn-rw
 
 CSRC := $(wildcard kernel/*.c)
 COBJ := $(patsubst kernel/%.c,build/%.o,$(CSRC))
-KOBJ := build/start.o build/isr.o $(COBJ)
+KOBJ := build/start.o build/isr.o build/blobs.o $(COBJ)
 
 all: build/kestrel.img
 
@@ -30,6 +30,12 @@ build/start.o: kernel/start.asm | build
 	$(AS) -f elf32 $< -o $@
 
 build/isr.o: kernel/isr.asm | build
+	$(AS) -f elf32 $< -o $@
+
+build/realmode.bin: kernel/realmode.asm | build
+	$(AS) -f bin $< -o $@
+
+build/blobs.o: kernel/blobs.asm build/realmode.bin | build
 	$(AS) -f elf32 $< -o $@
 
 build/%.o: kernel/%.c kernel/include/kernel.h | build
@@ -57,7 +63,8 @@ V86_BUILD ?= ../v86pkg/node_modules/v86/build
 V86_BIOS  ?= ../v86bios
 web: build/kestrel.img web/index.html
 	mkdir -p build/web
-	cp web/index.html build/kestrel.img build/web/
+	cp build/kestrel.img build/web/
+	sed "s/@IMG_SIZE@/$$(stat -c %s build/kestrel.img)/" web/index.html > build/web/index.html
 	cp $(V86_BUILD)/libv86.js $(V86_BUILD)/v86.wasm build/web/
 	cp $(V86_BIOS)/seabios.bin $(V86_BIOS)/vgabios.bin build/web/
 	cp ../v86pkg/node_modules/v86/LICENSE build/web/V86-LICENSE.txt

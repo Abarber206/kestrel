@@ -44,6 +44,8 @@ void kmain(struct bootinfo *bi)
     timer_init(100);
     keyboard_init();
     mouse_init();
+    bool have_disk = disk_init();
+    bool have_fs = have_disk && fs_mount();
     wm_init();
 
     term_t *t = term_open(false);
@@ -60,6 +62,12 @@ void kmain(struct bootinfo *bi)
     ok("Keyboard ready");
     ksnprintf(msg, sizeof msg, "Mouse: %s", mouse_kind());
     ok(msg);
+    ksnprintf(msg, sizeof msg, "Disk: %s", have_disk ? disk_driver() : "not available");
+    ok(msg);
+    if (have_fs) {
+        ksnprintf(msg, sizeof msg, "File system: FAT32 \"%s\", %u MB free", fs_label(), fs_free_kb() / 1024);
+        ok(msg);
+    }
     ok("Window manager running");
     kprintf("\n");
     shell_start(t);
