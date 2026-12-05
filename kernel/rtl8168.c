@@ -23,7 +23,7 @@ static uint16_t io;
 static struct pci_dev *pdev;
 static uint32_t xid;                           /* chip revision, from TxConfig */
 static bool newer;                             /* 8111G or later */
-#define NRX 32
+#define NRX 256                                 /* one 4 KB page of descriptors */
 #define NTX 16
 #define BUFSZ 2048
 
@@ -31,8 +31,11 @@ struct desc { uint32_t opts1, opts2, lo, hi; };
 static volatile struct desc *rx, *tx;
 static uint8_t *rxbuf[NRX], *txbuf[NTX];
 static uint32_t rx_cur, tx_cur;
-static uint32_t n_rx, n_tx, n_rx_err, n_tx_busy;
+static uint32_t n_rx, n_tx, n_rx_err, n_tx_busy, n_restarts;
 static uint16_t isr_seen;
+static uint32_t last_rx_ms, ring_page, tx_page;
+static uint8_t mac[6];
+static void hw_start(void);
 
 #define OWN (1u << 31)
 #define EOR (1u << 30)
@@ -141,6 +144,8 @@ static void power_on(struct pci_dev *d)
     }
 }
 
+static bool link_up(void) { return inb(io + R_PHYSTATUS) & 0x02; }
+
 static bool send(const void *frame, uint32_t len)
 {
     if (len > 1518) return false;
@@ -168,7 +173,20 @@ static int poll(void *buf, uint32_t max)
     if (isr && isr != 0xFFFF) { isr_seen |= isr; outw(io + R_ISR, isr); }
     volatile struct desc *d = &rx[rx_cur];
     uint32_t o = d->opts1;
-    if (o & OWN) return 0;
+    if (o & OWN) {
+        /* Watchdog: on a real 8111H the receiver was seen to stop for good after one
+         * lap of the ring, with no error reported. A home network is never quiet for
+         * long (broadcasts arrive every second or so), so after 3 s of silence with
+         * the cable in, start the chip again. */
+        uint32_t now = timer_ms();
+        if (now - last_rx_ms > 3000 && link_up()) {
+            n_restarts++;
+            hw_start();
+            last_rx_ms = now;
+        }
+        return 0;
+    }
+    last_rx_ms = timer_ms();
     int got = 0;
     if ((o & FS) && (o & LS) && !(o & (1u << 21))) {      /* whole frame, no error summary */
         uint32_t n = (o & 0x3FFF);
@@ -188,8 +206,6 @@ static int poll(void *buf, uint32_t max)
     rx_cur = (rx_cur + 1) % NRX;
     return got;
 }
-
-static bool link_up(void) { return inb(io + R_PHYSTATUS) & 0x02; }
 
 static const char *family(void)
 {
@@ -219,7 +235,67 @@ static void details(void)
     kprintf("Rings:    rx %u/%u (head %s), tx %u/%u\n", rx_cur, NRX, (rx[rx_cur].opts1 & OWN) ? "waiting" : "has data",
             tx_cur, NTX);
     kprintf("Frames:   %u received, %u bad, %u sent, %u send timeouts\n", n_rx, n_rx_err, n_tx, n_tx_busy);
+    kprintf("Restarts: %u (receiver went quiet)   missed by the chip: %u\n", n_restarts, inl(io + 0x4C) & 0xFFFFFF);
     kprintf("Address:  chip says %02x:%02x:%02x:%02x:%02x:%02x\n", inb(io), inb(io + 1), inb(io + 2), inb(io + 3), inb(io + 4), inb(io + 5));
+}
+
+/* reset the chip and set everything up: at start, and again if the receiver stalls */
+static void hw_start(void)
+{
+    if (newer) leave_oob_mode();
+    outb(io + R_CMD, 0x10);                                  /* reset */
+    wait_until(reset_done, 100);
+
+    outb(io + R_CFG9346, 0xC0);                              /* unlock the configuration registers */
+    outl(io + 4, (uint32_t)mac[4] | (uint32_t)mac[5] << 8);  /* our address, high part first */
+    outl(io + 0, (uint32_t)mac[0] | (uint32_t)mac[1] << 8 | (uint32_t)mac[2] << 16 | (uint32_t)mac[3] << 24);
+    memset((void *)ring_page, 0, 4096);
+    memset((void *)tx_page, 0, 4096);
+    for (int i = 0; i < NRX; i++) {
+        rx[i].lo = (uint32_t)rxbuf[i];
+        rx[i].hi = 0;
+        rx[i].opts2 = 0;
+        rx[i].opts1 = OWN | (i == NRX - 1 ? EOR : 0) | BUFSZ;
+    }
+    rx_cur = tx_cur = 0;
+    outb(io + R_CONFIG2, inb(io + R_CONFIG2) & ~0x80);       /* no clock-request power saving */
+    outb(io + R_CONFIG5, inb(io + R_CONFIG5) & ~0x01);       /* no ASPM power saving: we poll */
+    outw(io + R_CPCMD, (uint16_t)(inw(io + R_CPCMD) & ~0x60));   /* no VLAN or checksum offload */
+    outw(io + R_INTRMIT, 0);
+    outw(io + R_RMS, 0x1FFF);                                /* largest frame we accept */
+    outb(io + R_MTPS, 0x3B);                                 /* largest frame we send, in 128-byte units */
+    outl(io + R_TXDESC + 4, 0);                              /* ring addresses: high half first */
+    outl(io + R_TXDESC, tx_page);
+    outl(io + R_RXDESC + 4, 0);
+    outl(io + R_RXDESC, ring_page);
+    if (newer) {
+        uint32_t f = eri_read(0xDC);                         /* restart the packet filter */
+        eri_write(0xDC, f & ~1u);
+        eri_write(0xDC, f | 1u);
+        outl(io + R_MISC, inl(io + R_MISC) & ~MISC_RXDV_GATED);   /* let the receiver hear */
+    }
+    outl(io + 0x08, 0xFFFFFFFF);                             /* hear every multicast group */
+    outl(io + 0x0C, 0xFFFFFFFF);
+    outb(io + R_CFG9346, 0x00);                              /* lock again */
+
+    outw(io + R_IMR, 0x0000);                                /* no interrupts */
+    outw(io + R_ISR, 0xFFFF);
+    outb(io + R_CMD, 0x0C);                                  /* receiver and transmitter on */
+
+    /* receive: unlimited DMA bursts; the top bits are the old FIFO threshold on early
+     * chips, other features on later ones */
+    uint32_t rxcfg;
+    if (newer) rxcfg = 0xCF00;                               /* 128-byte fetch, multi-descriptor, early-off */
+    else if (xid == 0x2C8 || (xid & 0xFF8) == 0x480 || xid == 0x488) rxcfg = 0xC700;
+    else if ((xid & 0x7C0) == 0x280 || (xid & 0x7C0) == 0x2C0) rxcfg = 0x8700;
+    else rxcfg = 0xE700;
+    /* accept every address (bit 0), broadcast, multicast and ours: if the chip's own
+     * address filter misbehaves, a router's reply sent straight to us would be lost.
+     * net.c filters by MAC itself. */
+    outl(io + R_RXCFG, rxcfg | 0x0F);
+    /* transmit: standard gap, unlimited DMA bursts (and automatic FIFO on the E-VL and later) */
+    bool auto_fifo = newer || xid == 0x2C8 || (xid & 0xFF8) == 0x480 || xid == 0x488;
+    outl(io + R_TXCFG, 0x03000700 | (auto_fifo ? 0x80 : 0));
 }
 
 bool rtl8168_probe(struct netif *n)
@@ -247,31 +323,26 @@ bool rtl8168_probe(struct netif *n)
 
     xid = (inl(io + R_TXCFG) >> 20) & 0xFCF;
     newer = (xid & 0x7C0) >= 0x4C0 && (xid & 0x7C0) <= 0x5C0;     /* 8111G, H, EP, FP */
+    /* the address: read it once (a reset reloads it from the chip's own memory) */
     if (newer) leave_oob_mode();
-
-    outb(io + R_CMD, 0x10);                                  /* reset */
+    outb(io + R_CMD, 0x10);
     wait_until(reset_done, 100);
-
-    for (int i = 0; i < 6; i++) n->mac[i] = inb(io + i);
+    for (int i = 0; i < 6; i++) mac[i] = inb(io + i);
     bool blank = true;
-    for (int i = 0; i < 6; i++) if (n->mac[i] != 0 && n->mac[i] != 0xFF) blank = false;
+    for (int i = 0; i < 6; i++) if (mac[i] != 0 && mac[i] != 0xFF) blank = false;
     if (blank) {
         /* no address in the chip: make up a "locally administered" one */
         uint32_t r = timer_ms() * 2654435761u ^ (uint32_t)io;
         uint8_t m[6] = { 0x02, 0x4B, (uint8_t)(r >> 24), (uint8_t)(r >> 16), (uint8_t)(r >> 8), (uint8_t)r };
-        memcpy(n->mac, m, 6);
-        outb(io + R_CFG9346, 0xC0);
-        outl(io + 4, (uint32_t)m[4] | (uint32_t)m[5] << 8);
-        outl(io + 0, (uint32_t)m[0] | (uint32_t)m[1] << 8 | (uint32_t)m[2] << 16 | (uint32_t)m[3] << 24);
-        outb(io + R_CFG9346, 0x00);
+        memcpy(mac, m, 6);
     }
+    memcpy(n->mac, mac, 6);
 
-    uint32_t page = pmm_alloc(), tpage = pmm_alloc();
-    if (!page || !tpage) return false;
-    rx = (volatile struct desc *)page;
-    tx = (volatile struct desc *)tpage;
-    memset((void *)page, 0, 4096);
-    memset((void *)tpage, 0, 4096);
+    ring_page = pmm_alloc();
+    tx_page = pmm_alloc();
+    if (!ring_page || !tx_page) return false;
+    rx = (volatile struct desc *)ring_page;
+    tx = (volatile struct desc *)tx_page;
     for (int i = 0; i < NRX; i += 2) {
         uint32_t p = pmm_alloc();
         if (!p) return false;
@@ -284,50 +355,8 @@ bool rtl8168_probe(struct netif *n)
         txbuf[i] = (uint8_t *)p;
         txbuf[i + 1] = (uint8_t *)(p + 2048);
     }
-    for (int i = 0; i < NRX; i++) {
-        rx[i].lo = (uint32_t)rxbuf[i];
-        rx[i].hi = 0;
-        rx[i].opts2 = 0;
-        rx[i].opts1 = OWN | (i == NRX - 1 ? EOR : 0) | BUFSZ;
-    }
-
-    outb(io + R_CFG9346, 0xC0);                              /* unlock the configuration registers */
-    outb(io + R_CONFIG2, inb(io + R_CONFIG2) & ~0x80);       /* no clock-request power saving */
-    outb(io + R_CONFIG5, inb(io + R_CONFIG5) & ~0x01);       /* no ASPM power saving: we poll */
-    outw(io + R_CPCMD, (uint16_t)(inw(io + R_CPCMD) & ~0x60));   /* no VLAN or checksum offload */
-    outw(io + R_INTRMIT, 0);
-    outw(io + R_RMS, 0x1FFF);                                /* largest frame we accept */
-    outb(io + R_MTPS, 0x3B);                                 /* largest frame we send, in 128-byte units */
-    outl(io + R_TXDESC + 4, 0);                              /* ring addresses: high half first */
-    outl(io + R_TXDESC, tpage);
-    outl(io + R_RXDESC + 4, 0);
-    outl(io + R_RXDESC, page);
-    if (newer) {
-        uint32_t f = eri_read(0xDC);                         /* restart the packet filter */
-        eri_write(0xDC, f & ~1u);
-        eri_write(0xDC, f | 1u);
-        outl(io + R_MISC, inl(io + R_MISC) & ~MISC_RXDV_GATED);   /* let the receiver hear */
-    }
-    outb(io + R_CFG9346, 0x00);                              /* lock again */
-
-    outw(io + R_IMR, 0x0000);                                /* no interrupts */
-    outw(io + R_ISR, 0xFFFF);
-    outb(io + R_CMD, 0x0C);                                  /* receiver and transmitter on */
-
-    /* receive: unlimited DMA bursts; accept our address, broadcast and multicast.
-     * The top bits are the old FIFO threshold on early chips, other features on later ones */
-    uint32_t rxcfg;
-    if (newer) rxcfg = 0xCF00;                               /* 128-byte fetch, multi-descriptor, early-off */
-    else if (xid == 0x2C8 || (xid & 0xFF8) == 0x480 || xid == 0x488) rxcfg = 0xC700;
-    else if ((xid & 0x7C0) == 0x280 || (xid & 0x7C0) == 0x2C0) rxcfg = 0x8700;
-    else rxcfg = 0xE700;
-    /* accept every address (bit 0) as well: if the chip's own address filter is off,
-     * a router's reply sent straight to us would be lost. net.c filters by MAC. */
-    outl(io + R_RXCFG, rxcfg | 0x0F);
-    /* transmit: standard gap, unlimited DMA bursts (and automatic FIFO on the E-VL and later) */
-    bool auto_fifo = newer || xid == 0x2C8 || (xid & 0xFF8) == 0x480 || xid == 0x488;
-    outl(io + R_TXCFG, 0x03000700 | (auto_fifo ? 0x80 : 0));
-    rx_cur = tx_cur = 0;
+    hw_start();
+    last_rx_ms = timer_ms();
 
     static char name[48];
     if (d->device == 0x8136) ksnprintf(name, sizeof name, "Realtek RTL8101/8102");
