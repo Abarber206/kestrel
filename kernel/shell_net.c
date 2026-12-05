@@ -20,6 +20,19 @@ void cmd_net(int argc, char **argv)
         kprintf("Asking for a new address...\n");
         return;
     }
+    if (argc > 1 && !strcmp(argv[1], "static")) {
+        uint32_t ip, gw, dns, mask = IP4(255, 255, 255, 0);
+        if (argc < 4 || !str_to_ip(argv[2], &ip) || !str_to_ip(argv[3], &gw)) {
+            kprintf("Usage: net static <address> <router> [dns]\n");
+            kprintf("For example: net static 192.168.1.50 192.168.1.1\n");
+            kprintf("(Pick an address your router isn't giving to anything else.)\n");
+            return;
+        }
+        if (argc < 5 || !str_to_ip(argv[4], &dns)) dns = gw;
+        net_set_static(ip, mask, gw, dns);
+        kprintf("Using %s with router %s. Try: ping %s\n", argv[2], argv[3], argv[3]);
+        return;
+    }
     net_get_status(&s);
     if (s.card && argc > 1 && !strcmp(argv[1], "card")) {
         kprintf("Card:     %s\n", s.card_name);
@@ -46,6 +59,14 @@ void cmd_net(int argc, char **argv)
         kprintf("DNS:      %s\n", dns);
     } else {
         kprintf("Address:  none yet (asking DHCP: %u requests sent, %u answers seen)\n", s.dhcp_requests, s.dhcp_replies);
+        if (s.dhcp_replies) {
+            static const char *kinds[] = { "?", "offer", "?", "?", "?", "OK", "refusal" };
+            char a[16], f[16];
+            ip_to_str(s.dhcp_last_ip, a);
+            ip_to_str(s.dhcp_last_from, f);
+            kprintf("Last:     %s of %s from %s, %s\n", s.dhcp_last_type >= 0 && s.dhcp_last_type <= 6 ? kinds[s.dhcp_last_type] : "?",
+                    a, f, s.dhcp_last_ours ? "for us" : "for another computer");
+        }
     }
     kprintf("Packets:  %u received, %u sent\n", s.rx_packets, s.tx_packets);
     if (!s.configured && s.link)

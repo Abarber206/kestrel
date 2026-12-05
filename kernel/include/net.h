@@ -36,6 +36,9 @@ struct net_status {
     uint32_t rx_packets, tx_packets;
     uint32_t rx_other;                 /* frames for other computers, ignored */
     uint32_t dhcp_requests, dhcp_replies;   /* address requests sent; any DHCP answers seen */
+    int dhcp_last_type;                /* the last answer: 2 offer, 5 ack, 6 nak */
+    bool dhcp_last_ours;               /* ...and whether it was meant for us */
+    uint32_t dhcp_last_ip, dhcp_last_from;
 };
 void net_init(void);
 void net_poll(void);                           /* call often: receives frames, runs timers */
@@ -43,6 +46,7 @@ void net_get_status(struct net_status *s);
 bool net_ready(void);                          /* card found and address configured */
 bool net_is_browser_relay(void);               /* v86's fetch() network in the browser version */
 void net_renew(void);                          /* ask DHCP again */
+void net_set_static(uint32_t ip, uint32_t mask, uint32_t gw, uint32_t dns);
 void net_card_details(void);                   /* the card driver's own report */
 
 /* ping: send an echo request; replies arrive through the callback */

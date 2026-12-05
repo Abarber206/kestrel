@@ -90,12 +90,13 @@ static uint32_t eri_read(uint16_t addr)
     wait_until(eri_ready, 2);
     return inl(io + R_ERIDR);
 }
-static void eri_write(uint16_t addr, uint32_t v)
+static void eri_write_mask(uint16_t addr, uint32_t bytes, uint32_t v)   /* bytes: which of the 4 to write */
 {
     outl(io + R_ERIDR, v);
-    outl(io + R_ERIAR, 0x8000F000u | addr);           /* write, all four bytes */
+    outl(io + R_ERIAR, 0x80000000u | (bytes & 15) << 12 | addr);
     wait_until(eri_idle, 2);
 }
+static void eri_write(uint16_t addr, uint32_t v) { eri_write_mask(addr, 15, v); }
 
 static bool txcfg_empty(void) { return inl(io + R_TXCFG) & TXCFG_EMPTY; }
 static bool rxtx_empty(void) { return (inb(io + R_MCU) & MCU_RXTX_EMPTY) == MCU_RXTX_EMPTY; }
@@ -269,6 +270,13 @@ static void hw_start(void)
     outl(io + R_RXDESC + 4, 0);
     outl(io + R_RXDESC, ring_page);
     if (newer) {
+        /* the chip's internal FIFO sizes (static and dynamic, receive and transmit)
+         * and flow-control thresholds, as the 8111G/H are set up by other systems:
+         * after a reset they may not be */
+        eri_write(0xC8, 0x00080002);
+        eri_write(0xE8, 0x00100006);
+        eri_write_mask(0xCC, 1, 0x38);
+        eri_write_mask(0xD0, 1, 0x48);
         uint32_t f = eri_read(0xDC);                         /* restart the packet filter */
         eri_write(0xDC, f & ~1u);
         eri_write(0xDC, f | 1u);

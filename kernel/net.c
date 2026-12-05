@@ -286,6 +286,7 @@ enum { D_IDLE, D_DISCOVER, D_REQUEST, D_BOUND };
 static int dhcp_state;
 static uint32_t dhcp_xid, dhcp_offer, dhcp_server, dhcp_sent, dhcp_tries;
 static uint32_t dhcp_requests, dhcp_replies;
+static struct { int type; bool ours; uint32_t ip, from; } dhcp_last;   /* the last DHCP answer seen */
 
 struct dhcp {
     uint8_t op, htype, hlen, hops;
@@ -332,7 +333,16 @@ static void dhcp_send(int type)
 static void dhcp_input(uint32_t from, uint16_t sport, const uint8_t *data, uint32_t len)
 {
     const struct dhcp *d = (const struct dhcp *)data;
-    if (len >= 240 && d->op == 2) dhcp_replies++;
+    if (len >= 240 && d->op == 2) {
+        /* remember it for `net`, even when it's another computer's (we hear everything) */
+        dhcp_replies++;
+        dhcp_last.ours = d->xid == dhcp_xid && !memcmp(d->chaddr, my_mac, 6);
+        dhcp_last.ip = d->yiaddr;
+        dhcp_last.from = from;
+        dhcp_last.type = 0;
+        for (const uint8_t *q = d->options, *qe = data + len; q + 2 < qe && *q != 255; q += *q ? 2 + q[1] : 1)
+            if (q[0] == 53) { dhcp_last.type = q[2]; break; }
+    }
     if (len < 240 || d->op != 2 || d->xid != dhcp_xid || ntohl(d->magic) != 0x63825363) return;
     int type = 0;
     uint32_t mask = 0, router = 0, dns = 0, server = 0;
@@ -368,6 +378,19 @@ static void dhcp_input(uint32_t from, uint16_t sport, const uint8_t *data, uint3
         dhcp_state = D_DISCOVER;
         dhcp_send(1);
     }
+}
+
+/* `net static`: use a fixed address instead of asking DHCP */
+void net_set_static(uint32_t ip, uint32_t mask, uint32_t gw, uint32_t dns)
+{
+    my_ip = ip;
+    my_mask = mask;
+    my_gw = gw;
+    my_dns = dns;
+    dhcp_state = D_BOUND;
+    char a[16];
+    ip_to_str(ip, a);
+    klog("net: fixed address %s\n", a);
 }
 
 void net_renew(void)
@@ -960,6 +983,10 @@ void net_get_status(struct net_status *s)
     s->rx_other = rx_other;
     s->dhcp_requests = dhcp_requests;
     s->dhcp_replies = dhcp_replies;
+    s->dhcp_last_type = dhcp_last.type;
+    s->dhcp_last_ours = dhcp_last.ours;
+    s->dhcp_last_ip = dhcp_last.ip;
+    s->dhcp_last_from = dhcp_last.from;
     s->tx_packets = tx_count;
 }
 
