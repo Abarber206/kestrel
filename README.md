@@ -1,4 +1,4 @@
-# Kestrel OS 0.5
+# Kestrel OS 0.6
 
 A hobby operating system written from scratch for 32-bit x86 PCs, aiming
 for a late-90s desktop feel. It boots with its own bootloader into a
@@ -6,9 +6,45 @@ windowed desktop with a mouse, a taskbar, resizable windows, terminals, a
 file browser, a text editor, a paint app, a calculator, Solitaire, a media
 player and a web browser. It saves files to a FAT32 disk, runs real programs
 from the disk side by side in protected user mode, plays sound, and talks
-to the network with its own TCP/IP stack.
+to the network with its own TCP/IP stack and its own TLS, so it can open
+secure (https) web sites.
 
 **Try it in your browser:** https://abarber206.github.io/kestrel/
+
+## Milestone 6: TLS, secure web sites
+
+All written from scratch, in plain C with no kernel dependencies so the same
+files build on a normal computer for testing:
+
+- **Hashes and keys** (`sha2.c`): SHA-256/384/512, HMAC, HKDF, the TLS 1.2 PRF.
+- **Ciphers**: AES-128/256 with GCM (`aes.c`, T-tables and 4-bit GHASH
+  tables), ChaCha20-Poly1305 (`chacha.c`).
+- **Public keys** (`bignum.c`): Montgomery big-number arithmetic, X25519,
+  NIST P-256 and P-384 (ECDH, ECDSA), RSA PKCS#1 v1.5 and PSS signatures.
+- **Certificates** (`x509.c`): DER/X.509 parsing, chains to Mozilla's 112
+  trusted roots (`/System/Certificates`, plus any other `.pem` there), host
+  names (with wildcards and IP addresses), dates.
+- **TLS** (`tls.c`): TLS 1.3 and 1.2 clients. X25519 or P-256 key shares,
+  three cipher suites, ECDSA/RSA/RSA-PSS server signatures, extended master
+  secret, and a transport-agnostic core driven through two callbacks.
+- **Random numbers** (`rng.c`): a SHA-256 pool stirred with cycle-counter
+  timing of timer ticks, keys, mouse and network packets, plus RDRAND.
+- `http.c` fetches `https://` through TLS; `wget` reports the connection;
+  Kestrel Web shows a padlock, explains certificate errors, follows
+  `#section` links and skips hidden elements. `/System/hosts` works like
+  `/etc/hosts`.
+- In the browser version, https is handed to v86's fetch() network instead
+  (it can only carry plain http, and the browser does the TLS).
+
+Testing: `make crypto-test` checks every primitive against published test
+vectors (FIPS 180-4/197, NIST GCM, RFC 4231/5869/7748/8439) and OpenSSL-made
+keys, signatures and certificate chains. `tools/tls_test.c` runs the TLS
+core against `openssl s_server` (TLS 1.3 and 1.2, every suite, both key
+exchanges, ECDSA/RSA/PSS certificates, bad certificates). In QEMU, Kestrel
+loaded the real en.wikipedia.org over TLS 1.3 through `tools/tls_relay.py`.
+
+This is a hobby implementation, written for clarity rather than hardened
+against timing attacks: fine for reading the web, not for passwords.
 
 ## Milestone 5: windows, apps, sound and networking
 
@@ -45,7 +81,7 @@ to the network with its own TCP/IP stack.
   back/forward; non-page files go to `/Downloads`. In the browser version
   the network runs through v86's fetch() backend, so Kestrel can reach
   sites that allow cross-origin requests (and its own site, `docs/web/`).
-  Not yet: HTTPS on real hardware (needs TLS), Wi-Fi.
+  Not yet: Wi-Fi.
 
 ## Milestone 4: multitasking and programs
 
@@ -193,6 +229,6 @@ Put it in `programs/`, add its name to `PROGS` in the Makefile, and `make`.
 
 ## Next milestones
 
-1. TLS (https) so the browser works on real hardware beyond plain-http sites
+1. JavaScript: port QuickJS, then simple scripts in Kestrel Web pages
 2. USB keyboard and mouse drivers (for PCs without PS/2 emulation)
 3. A network API for programs, and more apps

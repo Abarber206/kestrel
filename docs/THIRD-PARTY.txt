@@ -9,4 +9,11 @@ seabios.bin, vgabios.bin
   https://github.com/copy/v86/tree/master/bios
   Source: https://www.seabios.org  -  GNU LGPL v3
 
-Everything else in this repository is Kestrel OS.
+mozilla-roots.pem on Kestrel's disk (/System/Certificates; tools/cacert.pem
+in the source)
+  Mozilla's list of trusted certificate authorities, as packaged by certifi
+  https://github.com/certifi/python-certifi  -  Mozilla Public License 2.0
+
+Everything else in this repository is Kestrel OS, including all of its
+cryptography (tls.c, sha2.c, aes.c, chacha.c, bignum.c, x509.c), which was
+written from scratch.

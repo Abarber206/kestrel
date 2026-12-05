@@ -84,7 +84,7 @@ run: build/kestrel.img
 clean:
 	rm -rf build
 
-.PHONY: all run clean
+.PHONY: all run clean crypto-test
 
 # Browser version: needs v86 (npm package "v86") and its BIOS files.
 V86_BUILD ?= ../v86pkg/node_modules/v86/build
@@ -109,3 +109,10 @@ pages: web
 	touch docs/.nojekyll
 
 .PHONY: pages
+
+# check the crypto against test vectors (needs openssl for the generated ones)
+crypto-test:
+	tools/crypto_vectors.sh
+	gcc -O2 -Wall -Ikernel/include -DVECTORS='"$(CURDIR)/build/cv/vectors.h"' -DMOZILLA='"tools/cacert.pem"' \
+	    tools/crypto_test.c tools/crypto_test2.c kernel/sha2.c kernel/aes.c kernel/chacha.c kernel/bignum.c kernel/x509.c \
+	    -o build/crypto_test && build/crypto_test
