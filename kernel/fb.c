@@ -25,7 +25,8 @@ void fb_init(const struct bootinfo *bi)
         panic("Not enough memory for the screen buffer");
     gfx_fill(&fb.back, 0, 0, fb.back.w, fb.back.h, 0);
     fb.ready = true;
-    klog("fb: %dx%dx%d pitch %d at %p (fast=%d)\n", fb.back.w, fb.back.h, fb.bpp, fb.pitch, fb.lfb, fb.fast);
+    klog("fb: %dx%dx%d pitch %d at %p (fast=%d, write-combining=%d)\n", fb.back.w, fb.back.h, fb.bpp, fb.pitch, fb.lfb, fb.fast,
+         cpu_has_write_combining());
 }
 
 bool fb_ready(void) { return fb.ready; }

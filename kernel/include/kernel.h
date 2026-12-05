@@ -536,6 +536,8 @@ void rng_stir(uint32_t x);                     /* add some unpredictability */
 /* cpu.c */
 void cpu_identify(char vendor[13], char brand[49], uint32_t *features_edx);
 void fpu_init(void);
+void cpu_write_combining(void);
+bool cpu_has_write_combining(void);
 void fpu_save(uint8_t *raw);                  /* raw: 528 bytes, any alignment */
 void fpu_restore(uint8_t *raw);
 void fpu_reset_state(uint8_t *raw);

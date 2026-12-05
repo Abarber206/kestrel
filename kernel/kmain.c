@@ -39,6 +39,7 @@ void kmain(struct bootinfo *bi)
     pic_init();
     pmm_init(g_mmap, g_mmap_count);
     vmm_init(g_boot.fb_addr, g_boot.fb_pitch * g_boot.fb_height);
+    cpu_write_combining();                 /* fast writes to the screen on real PCs */
     heap_init();
     sched_init();
     fpu_init();

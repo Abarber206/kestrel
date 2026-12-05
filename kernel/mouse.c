@@ -14,6 +14,7 @@ static volatile uint32_t qhead, qtail;
 
 static uint8_t pkt[3];
 static int pidx;
+static uint32_t last_byte_ms;
 static bool have_ps2, vmmouse;
 
 static void push(int32_t x, int32_t y, uint8_t buttons, bool absolute)
@@ -47,6 +48,11 @@ bool mouse_get(struct mouse_event *ev)
 void mouse_ps2_byte(uint8_t b)
 {
     rng_stir(b);
+    /* a packet's three bytes arrive together; after a pause, start a fresh packet
+     * (keeps us in step if a byte was lost, as USB-to-PS/2 emulation sometimes does) */
+    uint32_t now = timer_ms();
+    if (pidx && now - last_byte_ms > 40) pidx = 0;
+    last_byte_ms = now;
     if (pidx == 0 && !(b & 0x08))
         return;                       /* not a first byte: resync */
     pkt[pidx++] = b;
@@ -171,6 +177,10 @@ void mouse_init(void)
     outb(0x60, cfg);
 
     uint8_t a1 = mouse_cmd(0xF6);     /* defaults */
+    /* the defaults are 4 counts per mm at 100 reports a second, which feels sluggish:
+     * ask for 8 counts per mm and 200 reports a second */
+    mouse_cmd(0xE8); mouse_cmd(0x03);
+    mouse_cmd(0xF3); mouse_cmd(200);
     uint8_t a2 = mouse_cmd(0xF4);     /* start streaming */
     have_ps2 = (a1 == 0xFA || a2 == 0xFA);
     for (int i = 0; i < 64 && (inb(0x64) & 1); i++)

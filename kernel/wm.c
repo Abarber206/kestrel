@@ -1206,17 +1206,21 @@ static void handle_mouse(const struct mouse_event *ev)
         mx = (int)((uint32_t)ev->x * (uint32_t)sw / 65536u);
         my = (int)((uint32_t)ev->y * (uint32_t)sh / 65536u);
     } else {
-        /* speed 1..5 scales by 1/2, 3/4, 1, 3/2, 2; fast flicks go twice as far */
-        static const int num[] = { 1, 3, 1, 3, 2 }, den[] = { 2, 4, 1, 2, 1 };
+        /* Pointer speed, in 1/256 pixel per count: the Settings speed (1..5), times
+         * the screen size (bigger screens need more), times acceleration (slow moves
+         * stay precise, quick flicks cross the screen). Leftover fractions carry over. */
+        static const int speed[] = { 128, 192, 256, 352, 480 };
         static int remx, remy;
         int sp = g_set.mouse_speed < 1 ? 3 : g_set.mouse_speed > 5 ? 5 : g_set.mouse_speed;
-        int dx = ev->x * num[sp - 1] + remx, dy = ev->y * num[sp - 1] + remy;
-        remx = dx % den[sp - 1];
-        remy = dy % den[sp - 1];
-        dx /= den[sp - 1];
-        dy /= den[sp - 1];
-        if (ev->x > 6 || ev->x < -6) dx *= 2;
-        if (ev->y > 6 || ev->y < -6) dy *= 2;
+        int screen = sw > 1024 ? sw * 256 / 1024 : 256;
+        int m = (ev->x < 0 ? -ev->x : ev->x) + (ev->y < 0 ? -ev->y : ev->y);
+        int accel = 256 + (m > 2 ? (m - 2) * 48 : 0);
+        if (accel > 1024) accel = 1024;
+        int64_t gain = (int64_t)speed[sp - 1] * screen / 256 * accel / 256;   /* x256 */
+        int64_t fx = (int64_t)ev->x * gain + remx, fy = (int64_t)ev->y * gain + remy;
+        int dx = (int)(fx / 256), dy = (int)(fy / 256);
+        remx = (int)(fx - (int64_t)dx * 256);
+        remy = (int)(fy - (int64_t)dy * 256);
         mx += dx;
         my += dy;
     }

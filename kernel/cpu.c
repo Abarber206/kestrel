@@ -90,6 +90,35 @@ void fpu_init(void)
     fpu_save(fpu_clean_raw);
 }
 
+/* Write-combining for the screen. Real PCs mark video memory uncacheable, so each
+ * pixel written is its own slow trip across the bus. The PAT lets a page say
+ * "write-combining" instead: the CPU gathers writes into 64-byte bursts, typically
+ * 10-30x faster. The framebuffer is mapped with PWT=1, PCD=0 (PAT entry 1, normally
+ * write-through), so entry 1 becomes write-combining; nothing else uses it.
+ * (Emulators don't care either way.) */
+static bool wc_on;
+void cpu_write_combining(void)
+{
+    uint32_t a, b, c, d;
+    __asm__ volatile ("cpuid" : "=a"(a), "=b"(b), "=c"(c), "=d"(d) : "a"(0));
+    if (a < 1) return;
+    __asm__ volatile ("cpuid" : "=a"(a), "=b"(b), "=c"(c), "=d"(d) : "a"(1));
+    if (!(d & (1u << 16))) return;                 /* no PAT on this CPU */
+    uint32_t lo, hi;
+    __asm__ volatile ("rdmsr" : "=a"(lo), "=d"(hi) : "c"(0x277));
+    lo = (lo & ~0xFF00u) | 0x0100u;                /* entry 1: write-combining */
+    hi = (hi & ~0xFF00u) | 0x0100u;                /* entry 5 too, to match */
+    uint32_t f = irq_save();
+    __asm__ volatile ("wbinvd" ::: "memory");
+    __asm__ volatile ("wrmsr" :: "a"(lo), "d"(hi), "c"(0x277));
+    __asm__ volatile ("wbinvd" ::: "memory");
+    uint32_t cr3;
+    __asm__ volatile ("mov %%cr3, %0; mov %0, %%cr3" : "=r"(cr3) :: "memory");   /* forget old page types */
+    irq_restore(f);
+    wc_on = true;
+}
+bool cpu_has_write_combining(void) { return wc_on; }
+
 void fpu_save(uint8_t *raw)
 {
     uint8_t *p = align16(raw);

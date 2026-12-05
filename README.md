@@ -43,6 +43,12 @@ programs, with windows, drawing and sound.
 - **Kernel**: user stacks grow on demand up to 4 MB; program windows get
   mouse moves without a button held (for games); command lines can be 256
   characters.
+- **Real PCs**: the screen is mapped write-combining through the PAT (video
+  memory is uncached otherwise, which made drawing crawl); the PS/2 mouse
+  runs at 8 counts/mm and 200 reports/s with acceleration scaled to the
+  screen size; the RTL8111/8168 driver takes newer chips (8111G and later)
+  back from wake-on-LAN mode and ungates their receiver, and `net card`
+  shows what the card reports.
 
 ## Milestone 6: TLS, secure web sites
 
