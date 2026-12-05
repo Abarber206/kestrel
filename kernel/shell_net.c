@@ -45,7 +45,7 @@ void cmd_net(int argc, char **argv)
         kprintf("Router:   %s\n", gw);
         kprintf("DNS:      %s\n", dns);
     } else {
-        kprintf("Address:  none yet (asking DHCP...)\n");
+        kprintf("Address:  none yet (asking DHCP: %u requests sent, %u answers seen)\n", s.dhcp_requests, s.dhcp_replies);
     }
     kprintf("Packets:  %u received, %u sent\n", s.rx_packets, s.tx_packets);
     if (!s.configured && s.link)

@@ -16,7 +16,8 @@ static uint8_t pkt[4];
 static int pidx, psize = 3;           /* 4 with a wheel ("IntelliMouse" mode) */
 static uint8_t dev_id = 0xFF;
 static uint32_t last_byte_ms;
-static uint32_t n_bytes, n_packets, n_resync, n_overflow;
+static uint32_t n_bytes, n_packets, n_resync, n_overflow, n_polled;
+static uint32_t last_packet_ms, gap_sum, gap_count;
 static int wheel_total;
 static bool have_ps2, vmmouse;
 
@@ -55,7 +56,7 @@ void mouse_ps2_byte(uint8_t b)
     /* a packet's bytes arrive together; after a pause, start a fresh packet
      * (keeps us in step if a byte was lost, as USB-to-PS/2 emulation sometimes does) */
     uint32_t now = timer_ms();
-    if (pidx && now - last_byte_ms > 30) { pidx = 0; n_resync++; }
+    if (pidx && now - last_byte_ms > 100) { pidx = 0; n_resync++; }
     last_byte_ms = now;
     if (pidx == 0 && !(b & 0x08)) {   /* a first byte always has bit 3 set: resync */
         n_resync++;
@@ -65,6 +66,8 @@ void mouse_ps2_byte(uint8_t b)
     if (pidx < psize)
         return;
     pidx = 0;
+    if (n_packets && now - last_packet_ms < 250) { gap_sum += now - last_packet_ms; gap_count++; }   /* while moving */
+    last_packet_ms = now;
     n_packets++;
     if (vmmouse) return;              /* the absolute device is in charge */
     if (pkt[0] & 0xC0) { n_overflow++; return; }
@@ -77,17 +80,35 @@ void mouse_ps2_byte(uint8_t b)
     push(dx, -dy, pkt[0] & 7, false);
 }
 
+/* read every byte the controller has waiting (one interrupt can stand for several
+ * when the BIOS is emulating the mouse) */
+static void drain(void)
+{
+    for (int i = 0; i < 16; i++) {
+        uint8_t st = inb(0x64);
+        if (!(st & 1))
+            return;
+        uint8_t b = inb(0x60);
+        if (st & 0x20)
+            mouse_ps2_byte(b);
+        else
+            keyboard_byte(b);
+    }
+}
+
 static void mouse_irq(struct regs *r)
 {
     (void)r;
-    uint8_t st = inb(0x64);
-    if (!(st & 1))
-        return;
-    uint8_t b = inb(0x60);
-    if (st & 0x20)
-        mouse_ps2_byte(b);
-    else
-        keyboard_byte(b);
+    drain();
+}
+
+/* called from the desktop's loop: catch any byte whose interrupt went missing */
+void ps2_poll(void)
+{
+    if (vmmouse) return;
+    uint32_t f = irq_save();
+    if (inb(0x64) & 1) { n_polled++; drain(); }
+    irq_restore(f);
 }
 
 static bool wait_write(void)
@@ -229,6 +250,9 @@ void mouse_report(void)
         kprintf("PS/2:     device id %d, %d-byte packets\n", dev_id == 0xFF ? -1 : dev_id, psize);
     kprintf("Received: %u bytes, %u packets, %u resyncs, %u overflows, wheel %d\n",
             n_bytes, n_packets, n_resync, n_overflow, wheel_total);
+    if (gap_count)
+        kprintf("Rate:     about %u reports a second while moving\n", gap_count * 1000 / (gap_sum ? gap_sum : 1));
+    kprintf("Polling:  found a byte its interrupt missed %u times\n", n_polled);
     kprintf("Speed:    %d of 5 (Settings, Mouse)\n", g_set.mouse_speed);
 }
 
@@ -236,5 +260,6 @@ const char *mouse_kind(void)
 {
     if (vmmouse) return "absolute pointer (VMware protocol)";
     if (have_ps2) return "PS/2 mouse";
+    if (n_packets) return "PS/2 mouse (didn't answer setup)";
     return "none found";
 }

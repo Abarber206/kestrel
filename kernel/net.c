@@ -31,7 +31,7 @@ static struct netif nic;
 static bool have_nic, link_was_up;
 static uint8_t my_mac[6];
 static uint32_t my_ip, my_mask, my_gw, my_dns;
-static uint32_t rx_count, tx_count;
+static uint32_t rx_count, tx_count, rx_other;
 static uint8_t frame_out[1600], frame_in[1600];
 static const uint8_t bcast_mac[6] = { 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF };
 
@@ -285,6 +285,7 @@ static void udp_input(const struct ipv4 *ip, const uint8_t *data, uint32_t len)
 enum { D_IDLE, D_DISCOVER, D_REQUEST, D_BOUND };
 static int dhcp_state;
 static uint32_t dhcp_xid, dhcp_offer, dhcp_server, dhcp_sent, dhcp_tries;
+static uint32_t dhcp_requests, dhcp_replies;
 
 struct dhcp {
     uint8_t op, htype, hlen, hops;
@@ -313,12 +314,17 @@ static void dhcp_send(int type)
         *o++ = 50; *o++ = 4; memcpy(o, &dhcp_offer, 4); o += 4;
         *o++ = 54; *o++ = 4; memcpy(o, &dhcp_server, 4); o += 4;
     }
+    *o++ = 61; *o++ = 7; *o++ = 1; memcpy(o, my_mac, 6); o += 6;   /* client id: our MAC */
+    *o++ = 57; *o++ = 2; *o++ = 0x02; *o++ = 0x40;             /* we take replies up to 576 bytes */
     *o++ = 12; *o++ = 7; memcpy(o, "kestrel", 7); o += 7;      /* our host name */
     *o++ = 55; *o++ = 3; *o++ = 1; *o++ = 3; *o++ = 6;        /* we'd like: mask, router, DNS */
     *o++ = 255;
+    uint32_t size = (uint32_t)(o - (uint8_t *)&d);
+    if (size < 300) size = 300;            /* BOOTP's minimum: many routers ignore shorter */
     uint32_t save = my_ip;
     my_ip = 0;
-    udp_send(BROADCAST, 68, 67, &d, (uint32_t)(o - (uint8_t *)&d));
+    udp_send(BROADCAST, 68, 67, &d, size);
+    dhcp_requests++;
     my_ip = save;
     dhcp_sent = timer_ms();
 }
@@ -326,6 +332,7 @@ static void dhcp_send(int type)
 static void dhcp_input(uint32_t from, uint16_t sport, const uint8_t *data, uint32_t len)
 {
     const struct dhcp *d = (const struct dhcp *)data;
+    if (len >= 240 && d->op == 2) dhcp_replies++;
     if (len < 240 || d->op != 2 || d->xid != dhcp_xid || ntohl(d->magic) != 0x63825363) return;
     int type = 0;
     uint32_t mask = 0, router = 0, dns = 0, server = 0;
@@ -892,6 +899,8 @@ void net_poll(void)
         rx_count++;
         rng_stir((uint32_t)len);                       /* packet timing is a little random */
         if (len < 14) continue;
+        /* only frames for us, broadcast or multicast (some cards accept everything) */
+        if (!(frame_in[0] & 1) && memcmp(frame_in, my_mac, 6)) { rx_other++; continue; }
         const struct eth *e = (const struct eth *)frame_in;
         uint16_t type = ntohs(e->type);
         if (type == ETH_ARP) arp_input((const struct arp *)(frame_in + 14), (uint32_t)len - 14);
@@ -948,6 +957,9 @@ void net_get_status(struct net_status *s)
     s->gateway = my_gw;
     s->dns = my_dns;
     s->rx_packets = rx_count;
+    s->rx_other = rx_other;
+    s->dhcp_requests = dhcp_requests;
+    s->dhcp_replies = dhcp_replies;
     s->tx_packets = tx_count;
 }
 

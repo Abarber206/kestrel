@@ -1207,15 +1207,24 @@ static void handle_mouse(const struct mouse_event *ev)
         my = (int)((uint32_t)ev->y * (uint32_t)sh / 65536u);
     } else {
         /* Pointer speed, in 1/256 pixel per count: the Settings speed (1..5), times
-         * the screen size (bigger screens need more), times acceleration (slow moves
-         * stay precise, quick flicks cross the screen). Leftover fractions carry over. */
-        static const int speed[] = { 128, 192, 256, 352, 480 };
+         * the screen size (bigger screens need more), times a gentle acceleration
+         * from how fast the hand moves: counts per 10 ms, not per report, because
+         * BIOS mouse emulation may send few reports carrying a lot of motion each.
+         * Leftover fractions carry over. */
+        static const int speed[] = { 160, 224, 288, 384, 512 };
         static int remx, remy;
+        static uint32_t last_ms;
+        uint32_t now = timer_ms();
+        uint32_t dt = now - last_ms;
+        last_ms = now;
+        if (dt < 10) dt = 10;
+        if (dt > 100) dt = 100;
         int sp = g_set.mouse_speed < 1 ? 3 : g_set.mouse_speed > 5 ? 5 : g_set.mouse_speed;
         int screen = sw > 1024 ? sw * 256 / 1024 : 256;
         int m = (ev->x < 0 ? -ev->x : ev->x) + (ev->y < 0 ? -ev->y : ev->y);
-        int accel = 256 + (m > 2 ? (m - 2) * 48 : 0);
-        if (accel > 1024) accel = 1024;
+        int v = m * 10 / (int)dt;                      /* counts per 10 ms */
+        int accel = 256 + (v > 4 ? (v - 4) * 24 : 0);
+        if (accel > 640) accel = 640;
         int64_t gain = (int64_t)speed[sp - 1] * screen / 256 * accel / 256;   /* x256 */
         int64_t fx = (int64_t)ev->x * gain + remx, fy = (int64_t)ev->y * gain + remy;
         int dx = (int)(fx / 256), dy = (int)(fy / 256);
@@ -1342,6 +1351,7 @@ void wm_run(void)
             busy = true;
         }
         mouse_poll();
+        ps2_poll();
         struct mouse_event ev;
         while (mouse_get(&ev)) {
             handle_mouse(&ev);

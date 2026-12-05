@@ -219,6 +219,7 @@ static void details(void)
     kprintf("Rings:    rx %u/%u (head %s), tx %u/%u\n", rx_cur, NRX, (rx[rx_cur].opts1 & OWN) ? "waiting" : "has data",
             tx_cur, NTX);
     kprintf("Frames:   %u received, %u bad, %u sent, %u send timeouts\n", n_rx, n_rx_err, n_tx, n_tx_busy);
+    kprintf("Address:  chip says %02x:%02x:%02x:%02x:%02x:%02x\n", inb(io), inb(io + 1), inb(io + 2), inb(io + 3), inb(io + 4), inb(io + 5));
 }
 
 bool rtl8168_probe(struct netif *n)
@@ -320,7 +321,9 @@ bool rtl8168_probe(struct netif *n)
     else if (xid == 0x2C8 || (xid & 0xFF8) == 0x480 || xid == 0x488) rxcfg = 0xC700;
     else if ((xid & 0x7C0) == 0x280 || (xid & 0x7C0) == 0x2C0) rxcfg = 0x8700;
     else rxcfg = 0xE700;
-    outl(io + R_RXCFG, rxcfg | 0x0E);
+    /* accept every address (bit 0) as well: if the chip's own address filter is off,
+     * a router's reply sent straight to us would be lost. net.c filters by MAC. */
+    outl(io + R_RXCFG, rxcfg | 0x0F);
     /* transmit: standard gap, unlimited DMA bursts (and automatic FIFO on the E-VL and later) */
     bool auto_fifo = newer || xid == 0x2C8 || (xid & 0xFF8) == 0x480 || xid == 0x488;
     outl(io + R_TXCFG, 0x03000700 | (auto_fifo ? 0x80 : 0));

@@ -34,6 +34,8 @@ struct net_status {
     uint8_t mac[6];
     uint32_t ip, mask, gateway, dns;
     uint32_t rx_packets, tx_packets;
+    uint32_t rx_other;                 /* frames for other computers, ignored */
+    uint32_t dhcp_requests, dhcp_replies;   /* address requests sent; any DHCP answers seen */
 };
 void net_init(void);
 void net_poll(void);                           /* call often: receives frames, runs timers */
