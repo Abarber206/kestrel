@@ -127,7 +127,7 @@ Kestrel runs here inside <a href="https://github.com/copy/v86">v86</a> (BSD-2), 
   // ---- keep your files between visits ----
   // v86 tracks the disk sectors Kestrel writes. We save just those to
   // IndexedDB (keyed to this exact disk image) and put them back before boot.
-  const DISK_KEY = "kestrel-disk-65f891778710";
+  const DISK_KEY = "kestrel-disk-60edfa5e6745";
   const saveNote = document.getElementById("savenote");
   const idb = () => new Promise((ok, bad) => {
     const r = indexedDB.open("kestrel", 1);

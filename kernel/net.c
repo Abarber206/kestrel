@@ -929,6 +929,12 @@ bool net_ready(void) { return have_nic && dhcp_state == D_BOUND && my_ip; }
 
 bool net_is_browser_relay(void) { return net_ready() && my_gw == IP4(192, 168, 86, 1) && nic.max_window; }
 
+void net_card_details(void)
+{
+    if (have_nic && nic.details) nic.details();
+    else kprintf("This card's driver has nothing more to report.\n");
+}
+
 void net_get_status(struct net_status *s)
 {
     memset(s, 0, sizeof *s);

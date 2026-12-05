@@ -21,6 +21,11 @@ void cmd_net(int argc, char **argv)
         return;
     }
     net_get_status(&s);
+    if (s.card && argc > 1 && !strcmp(argv[1], "card")) {
+        kprintf("Card:     %s\n", s.card_name);
+        net_card_details();
+        return;
+    }
     if (!s.card) {
         kprintf("No network card that Kestrel knows was found.\n");
         kprintf("Drivers: Intel PRO/1000 and I21x, Realtek RTL8111/8168 and RTL8139, NE2000.\n");
@@ -43,6 +48,8 @@ void cmd_net(int argc, char **argv)
         kprintf("Address:  none yet (asking DHCP...)\n");
     }
     kprintf("Packets:  %u received, %u sent\n", s.rx_packets, s.tx_packets);
+    if (!s.configured && s.link)
+        kprintf("No answer from the network yet. 'net card' shows what the card reports.\n");
 }
 
 /* ---- ping ---- */

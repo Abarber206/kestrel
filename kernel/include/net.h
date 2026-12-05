@@ -11,6 +11,7 @@ struct netif {
     int (*poll)(void *buf, uint32_t max);       /* one received frame, or 0 */
     bool (*link_up)(void);
     uint32_t max_window;           /* small on-card buffers: don't let TCP send more than this */
+    void (*details)(void);         /* optional: print what the card reports (net card) */
 };
 bool ne2k_probe(struct netif *n);
 bool rtl8139_probe(struct netif *n);
@@ -40,6 +41,7 @@ void net_get_status(struct net_status *s);
 bool net_ready(void);                          /* card found and address configured */
 bool net_is_browser_relay(void);               /* v86's fetch() network in the browser version */
 void net_renew(void);                          /* ask DHCP again */
+void net_card_details(void);                   /* the card driver's own report */
 
 /* ping: send an echo request; replies arrive through the callback */
 typedef void (*ping_cb)(uint32_t from, uint16_t seq, uint32_t ms);
