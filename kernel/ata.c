@@ -26,28 +26,43 @@ static void delay400(void)
         (void)inb(ATA_CTRL);
 }
 
+/* Waits are timed by the clock, not by loop counts: on a slow disk (or in
+ * the browser, where v86 fetches sectors over the network) a busy drive
+ * can take a while. Interrupts stay on while we wait so the timer ticks. */
+#define ATA_TIMEOUT_MS 10000
+
 static bool wait_ready(void)
 {
-    for (int i = 0; i < 1000000; i++) {
+    uint32_t f = irq_save();
+    sti();
+    uint32_t start = timer_ms();
+    bool ok = false;
+    for (;;) {
         uint8_t s = inb(ATA_CMD);
-        if (s == 0xFF)
-            return false;              /* nothing on the bus */
-        if (!(s & ST_BSY))
-            return true;
+        if (s == 0xFF) break;                  /* nothing on the bus */
+        if (!(s & ST_BSY)) { ok = true; break; }
+        if (timer_ms() - start > ATA_TIMEOUT_MS) break;
     }
-    return false;
+    irq_restore(f);
+    if (!(f & 0x200)) cli();
+    return ok;
 }
 
 static bool wait_drq(void)
 {
-    for (int i = 0; i < 1000000; i++) {
+    uint32_t f = irq_save();
+    sti();
+    uint32_t start = timer_ms();
+    bool ok = false;
+    for (;;) {
         uint8_t s = inb(ATA_CMD);
-        if (s & (ST_ERR | ST_DF))
-            return false;
-        if (!(s & ST_BSY) && (s & ST_DRQ))
-            return true;
+        if (s & (ST_ERR | ST_DF)) break;
+        if (!(s & ST_BSY) && (s & ST_DRQ)) { ok = true; break; }
+        if (timer_ms() - start > ATA_TIMEOUT_MS) break;
     }
-    return false;
+    irq_restore(f);
+    if (!(f & 0x200)) cli();
+    return ok;
 }
 
 bool ata_init(void)

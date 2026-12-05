@@ -79,9 +79,11 @@ button:focus-visible{outline:2px dotted var(--ink);outline-offset:-6px}
     <button class="bevel" type="button" data-k="ctrll">Clear</button>
     <span class="sp"></span>
     <button class="bevel" type="button" id="restart">Restart</button>
+    <button class="bevel" type="button" id="wipe" title="Erase your saved files and start over">Reset disk</button>
   </div>
 </div>
-<p class="hint">Tap or click to use the mouse: double-tap the desktop icons to open apps, drag title bars to move windows, and open the <b>Kestrel</b> menu at the bottom left. On a computer you can also type straight into a focused window. Open <b>Files</b> to browse the disk, write in <b>Notepad</b>, or save drawings from <b>Sketch</b>. In a terminal try <b>ls</b>, <b>cd Documents</b>, <b>cat notes.txt</b> or <b>help</b>. Files you save here last until you reload the page; on a USB stick they're kept for good.
+<p class="hint" id="savenote">Files you save are kept in this browser between visits.</p>
+<p class="hint">Tap or click to use the mouse: double-tap the desktop icons to open apps, drag title bars to move windows, and open the <b>Kestrel</b> menu at the bottom left. On a computer you can also type straight into a focused window. Open <b>Files</b> to browse the disk, write in <b>Notepad</b>, or save drawings from <b>Sketch</b>. In a terminal try <b>ls</b>, <b>cd Documents</b>, <b>cat notes.txt</b> or <b>help</b>. On a USB stick, files are kept on the stick.
 Kestrel runs here inside <a href="https://github.com/copy/v86">v86</a> (BSD-2), an x86 PC emulator in WebAssembly, with <a href="https://www.seabios.org">SeaBIOS</a> (LGPLv3).</p>
 
 </div>
@@ -102,7 +104,7 @@ Kestrel runs here inside <a href="https://github.com/copy/v86">v86</a> (BSD-2), 
     vga_bios: { url: "vgabios.bin" },
     // the 49 MB disk is fetched in pieces (HTTP range requests) as Kestrel reads it
     hda: { url: "kestrel.img", async: true, size: 51380224 },
-    autostart: true,
+    autostart: false,             // started after saved files are restored
     disable_mouse: true,          // the page feeds the pointer itself (works for touch too)
   });
 
@@ -110,6 +112,59 @@ Kestrel runs here inside <a href="https://github.com/copy/v86">v86</a> (BSD-2), 
     if (e.total) load.textContent = `Downloading ${e.file_name || "files"}… ${Math.round(e.loaded / e.total * 100)}%`;
   });
   emulator.add_listener("emulator-ready", () => { load.remove(); setStatus("Booting…"); });
+
+  // ---- keep your files between visits ----
+  // v86 tracks the disk sectors Kestrel writes. We save just those to
+  // IndexedDB (keyed to this exact disk image) and put them back before boot.
+  const DISK_KEY = "kestrel-disk-c66cbc78de05";
+  const saveNote = document.getElementById("savenote");
+  const idb = () => new Promise((ok, bad) => {
+    const r = indexedDB.open("kestrel", 1);
+    r.onupgradeneeded = () => r.result.createObjectStore("disk");
+    r.onsuccess = () => ok(r.result);
+    r.onerror = () => bad(r.error);
+  });
+  const dbGet = async (k) => { const db = await idb(); return new Promise((ok) => { const q = db.transaction("disk").objectStore("disk").get(k); q.onsuccess = () => ok(q.result); q.onerror = () => ok(undefined); }); };
+  const dbPut = async (k, v) => { const db = await idb(); return new Promise((ok, bad) => { const t = db.transaction("disk", "readwrite"); t.objectStore("disk").put(v, k); t.oncomplete = ok; t.onerror = () => bad(t.error); }); };
+  const dbDel = async (k) => { const db = await idb(); return new Promise((ok) => { const t = db.transaction("disk", "readwrite"); t.objectStore("disk").delete(k); t.oncomplete = ok; t.onerror = ok; }); };
+  const diskBuffer = () => emulator.v86 && emulator.v86.cpu.devices.ide && emulator.v86.cpu.devices.ide.primary.master.buffer;
+  let diskDirty = false, saving = false;
+  const note = (t) => { if (saveNote) saveNote.textContent = t; };
+
+  async function saveDisk() {
+    const buf = diskBuffer();
+    if (!buf || !diskDirty || saving) return;
+    saving = true;
+    diskDirty = false;
+    try {
+      const blocks = buf.get_state()[0].map(([i, d]) => [i, d.slice()]);
+      await dbPut(DISK_KEY, blocks);
+      note(`Your changes are saved in this browser (${Math.ceil(blocks.length / 4)} KB).`);
+    } catch (e) {
+      diskDirty = true;
+      note("Couldn't save your files in this browser (storage may be full or blocked).");
+    }
+    saving = false;
+  }
+
+  emulator.add_listener("emulator-loaded", async () => {
+    const buf = diskBuffer();
+    try {
+      const saved = buf && await dbGet(DISK_KEY);
+      if (saved && saved.length) {
+        buf.set_state([saved]);
+        note(`Restored your files from last time (${Math.ceil(saved.length / 4)} KB of changes).`);
+      }
+    } catch (e) { /* storage unavailable: just start fresh */ }
+    if (buf) {
+      const set = buf.set.bind(buf);
+      buf.set = (offset, data, done) => { diskDirty = true; set(offset, data, done); };
+    }
+    emulator.run();
+  });
+  setInterval(saveDisk, 2000);
+  document.addEventListener("visibilitychange", () => { if (document.visibilityState === "hidden") saveDisk(); });
+  window.addEventListener("pagehide", saveDisk);
 
   let serial = "";
   emulator.add_listener("serial0-output-byte", (b) => {
@@ -138,6 +193,18 @@ Kestrel runs here inside <a href="https://github.com/copy/v86">v86</a> (BSD-2), 
   ["keydown", "keyup", "keypress"].forEach((t) => line.addEventListener(t, (e) => e.stopPropagation()));
 
   document.getElementById("restart").addEventListener("click", () => { setStatus("Booting…"); emulator.restart(); });
+  const wipe = document.getElementById("wipe");
+  wipe.addEventListener("click", async () => {
+    if (wipe.dataset.armed !== "1") {                 // two taps, no browser dialogs
+      wipe.dataset.armed = "1";
+      wipe.textContent = "Tap again to erase";
+      setTimeout(() => { wipe.dataset.armed = ""; wipe.textContent = "Reset disk"; }, 3000);
+      return;
+    }
+    diskDirty = false;
+    await dbDel(DISK_KEY);
+    location.reload();
+  });
 
   // Pointer: send exact positions to the emulated VMware absolute mouse,
   // which Kestrel's driver reads. Works the same for mouse, pen and touch.

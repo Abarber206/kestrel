@@ -64,7 +64,8 @@ V86_BIOS  ?= ../v86bios
 web: build/kestrel.img web/index.html
 	mkdir -p build/web
 	cp build/kestrel.img build/web/
-	sed "s/@IMG_SIZE@/$$(stat -c %s build/kestrel.img)/" web/index.html > build/web/index.html
+	sed -e "s/@IMG_SIZE@/$$(stat -c %s build/kestrel.img)/" \
+	    -e "s/@IMG_ID@/$$(sha256sum build/kestrel.img | cut -c1-12)/" web/index.html > build/web/index.html
 	cp $(V86_BUILD)/libv86.js $(V86_BUILD)/v86.wasm build/web/
 	cp $(V86_BIOS)/seabios.bin $(V86_BIOS)/vgabios.bin build/web/
 	cp ../v86pkg/node_modules/v86/LICENSE build/web/V86-LICENSE.txt

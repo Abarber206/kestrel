@@ -30,6 +30,7 @@ class Quiet(http.server.SimpleHTTPRequestHandler):
         path = self.translate_path(self.path)
         if not rng or not os.path.isfile(path):
             return super().do_GET()
+        time.sleep(float(os.environ.get("LATENCY", "0")))   # simulate a slow network
         size = os.path.getsize(path)
         start, _, end = rng.replace("bytes=", "").partition("-")
         start = int(start)
