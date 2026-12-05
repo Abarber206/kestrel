@@ -8,7 +8,7 @@
 #include <stdarg.h>
 
 #define OS_NAME    "Kestrel"
-#define OS_VERSION "0.1"
+#define OS_VERSION "0.2"
 
 /* ------------------------------------------------------------------ */
 /* Boot info written by stage 2 at 0x5000                              */
@@ -142,45 +142,144 @@ void *kzalloc(size_t n);
 void kfree(void *p);
 void heap_stats(uint32_t *mapped, uint32_t *used, uint32_t *free_bytes);
 
-/* fb.c - framebuffer with a RAM back buffer (colours are 0xRRGGBB) */
-void fb_init(const struct bootinfo *bi);
-bool fb_ready(void);
-int fb_width(void);
-int fb_height(void);
-uint32_t *fb_backbuffer(void);
-void fb_set_font(const uint8_t *font8x16);
-void fb_pixel(int x, int y, uint32_t c);
-void fb_fill(int x, int y, int w, int h, uint32_t c);
-void fb_hline(int x, int y, int w, uint32_t c);
-void fb_vline(int x, int y, int h, uint32_t c);
-void fb_gradient_h(int x, int y, int w, int h, uint32_t c1, uint32_t c2);
-void fb_char(int x, int y, unsigned char ch, uint32_t fg, uint32_t bg, bool transparent);
-void fb_text(int x, int y, const char *s, uint32_t fg, uint32_t bg, bool transparent);
-void fb_flush(int x, int y, int w, int h);
-void fb_flush_all(void);
+/* gfx.c - drawing on surfaces (pixels are 0x00RRGGBB) */
+typedef struct { uint32_t *px; int w, h, stride; } surface_t;
+typedef struct { int x, y, w, h; } rect_t;
 
-/* gui.c */
+static inline bool rect_intersect(rect_t a, rect_t b, rect_t *out)
+{
+    int x0 = a.x > b.x ? a.x : b.x, y0 = a.y > b.y ? a.y : b.y;
+    int x1 = a.x + a.w < b.x + b.w ? a.x + a.w : b.x + b.w;
+    int y1 = a.y + a.h < b.y + b.h ? a.y + a.h : b.y + b.h;
+    if (x1 <= x0 || y1 <= y0) return false;
+    if (out) { out->x = x0; out->y = y0; out->w = x1 - x0; out->h = y1 - y0; }
+    return true;
+}
+static inline rect_t rect_union(rect_t a, rect_t b)
+{
+    int x0 = a.x < b.x ? a.x : b.x, y0 = a.y < b.y ? a.y : b.y;
+    int x1 = a.x + a.w > b.x + b.w ? a.x + a.w : b.x + b.w;
+    int y1 = a.y + a.h > b.y + b.h ? a.y + a.h : b.y + b.h;
+    rect_t r = { x0, y0, x1 - x0, y1 - y0 };
+    return r;
+}
+static inline bool rect_has(rect_t r, int x, int y)
+{
+    return x >= r.x && y >= r.y && x < r.x + r.w && y < r.y + r.h;
+}
+
 #define COL_FACE    0xC6C3BEu
+#define COL_FACE_HI 0xE4E2DEu
 #define COL_LIGHT   0xFFFFFFu
 #define COL_SHADOW  0x86837Eu
 #define COL_DARK    0x2A2826u
 #define COL_ACCENT  0xE07A2Eu
-void gui_bevel(int x, int y, int w, int h, bool raised);
-void gui_desktop(void);
-void gui_clock_tick(void);
-void gui_draw_logo(int x, int y, uint32_t c);
+#define COL_NAVY    0x1B2F5Eu
+#define COL_SKY     0x4B86C7u
 
-/* console.c - text console inside the shell window */
-void console_init(int x, int y, int cols, int rows);
-bool console_ready(void);
-void console_putc(char c);
-void console_write(const char *s);
-void console_clear(void);
-void console_set_color(uint32_t fg, uint32_t bg);
-void console_get_color(uint32_t *fg, uint32_t *bg);
-void console_flush(void);
-void console_blink(void);
-int console_cols(void);
+surface_t gfx_alloc(int w, int h);
+void gfx_free(surface_t *s);
+surface_t gfx_sub(const surface_t *s, int x, int y, int w, int h);
+void gfx_set_font(const uint8_t *font8x16);
+void gfx_pixel(surface_t *s, int x, int y, uint32_t c);
+void gfx_fill(surface_t *s, int x, int y, int w, int h, uint32_t c);
+void gfx_hline(surface_t *s, int x, int y, int w, uint32_t c);
+void gfx_vline(surface_t *s, int x, int y, int h, uint32_t c);
+void gfx_gradient_h(surface_t *s, int x, int y, int w, int h, uint32_t c1, uint32_t c2);
+void gfx_char(surface_t *s, int x, int y, unsigned char ch, uint32_t fg, uint32_t bg, bool transparent);
+void gfx_text(surface_t *s, int x, int y, const char *str, uint32_t fg, uint32_t bg, bool transparent);
+void gfx_text_bold(surface_t *s, int x, int y, const char *str, uint32_t fg);
+void gfx_bevel(surface_t *s, int x, int y, int w, int h, bool raised);
+void gfx_button(surface_t *s, int x, int y, int w, int h, const char *label, bool pressed);
+void gfx_blit(surface_t *dst, int dx, int dy, const surface_t *src, int sx, int sy, int w, int h);
+void gfx_disc(surface_t *s, int cx, int cy, int r, uint32_t c);
+void gfx_line(surface_t *s, int x0, int y0, int x1, int y1, int r, uint32_t c);
+void gfx_logo(surface_t *s, int x, int y, uint32_t c, int scale);
+
+/* fb.c - the screen: a RAM back buffer copied to video memory on flush */
+void fb_init(const struct bootinfo *bi);
+bool fb_ready(void);
+int fb_width(void);
+int fb_height(void);
+surface_t *fb_screen(void);
+void fb_fill(int x, int y, int w, int h, uint32_t c);
+void fb_text(int x, int y, const char *s, uint32_t fg, uint32_t bg, bool transparent);
+void fb_flush(int x, int y, int w, int h);
+void fb_flush_all(void);
+
+/* mouse.c - PS/2 mouse plus the VMware absolute pointer */
+#define MB_LEFT   1
+#define MB_RIGHT  2
+#define MB_MIDDLE 4
+struct mouse_event {
+    int32_t x, y;          /* relative: dx/dy (y grows down); absolute: 0-65535 */
+    uint8_t buttons;
+    bool absolute;
+};
+void mouse_init(void);
+void mouse_poll(void);
+bool mouse_get(struct mouse_event *ev);
+void mouse_ps2_byte(uint8_t b);
+const char *mouse_kind(void);
+void keyboard_byte(uint8_t sc);
+
+/* wm.c - window manager */
+enum { MOUSE_DOWN, MOUSE_MOVE, MOUSE_UP };
+typedef struct window window_t;
+struct window {
+    int x, y, w, h;                /* outer rectangle, screen coordinates */
+    char title[48];
+    surface_t surf;                /* the whole window, frame included */
+    surface_t client;              /* view of the client area inside surf */
+    bool minimized, closing;
+    void *app;
+    void (*on_key)(window_t *w, int key);
+    void (*on_mouse)(window_t *w, int x, int y, int event, int buttons);
+    void (*on_tick)(window_t *w, uint32_t now_ms);
+    void (*on_close)(window_t *w);
+};
+enum { APP_TERMINAL, APP_SKETCH, APP_ABOUT };
+void wm_init(void);
+void wm_run(void) __attribute__((noreturn));
+window_t *wm_create(const char *title, int client_w, int client_h);
+void wm_close(window_t *w);
+void wm_focus(window_t *w);
+bool wm_is_focused(window_t *w);
+void wm_invalidate_client(window_t *w, int x, int y, int cw, int ch);
+void wm_present(void);
+int wm_window_count(void);
+window_t *wm_window_at_index(int i);
+void wm_launch(int app);
+void wm_screen_lost(void);
+
+/* term.c - a terminal in a window */
+typedef struct term term_t;
+struct term {
+    window_t *win;
+    surface_t text;
+    int cols, rows, cx, cy;
+    uint32_t fg, bg, text_color;
+    bool cur_vis;
+    uint32_t last_blink;
+    char line[128];
+    int len, hpos;
+    int dx0, dy0, dx1, dy1;
+};
+extern term_t *g_term_out;
+term_t *term_open(bool start_shell);
+void term_putc(term_t *t, char c);
+void term_write(term_t *t, const char *s);
+void term_clear(term_t *t);
+void term_flush(term_t *t);
+
+/* shell.c */
+void shell_start(term_t *t);
+void shell_key(term_t *t, int key);
+
+/* apps.c */
+void sketch_open(void);
+void about_open(void);
+void shutdown_screen(void) __attribute__((noreturn));
 
 /* rtc.c */
 struct rtc_time { int year, month, day, hour, minute, second; };
@@ -188,9 +287,6 @@ void rtc_read(struct rtc_time *t);
 
 /* cpu.c */
 void cpu_identify(char vendor[13], char brand[49], uint32_t *features_edx);
-
-/* shell.c */
-void shell_run(void) __attribute__((noreturn));
 
 /* kmain.c globals */
 extern struct bootinfo g_boot;

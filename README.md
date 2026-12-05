@@ -1,12 +1,27 @@
-# Kestrel OS 0.1
+# Kestrel OS 0.2
 
 A hobby operating system written from scratch for 32-bit x86 PCs, aiming
-for a late-90s desktop feel. Milestone 1: it boots with its own bootloader
-into a graphical shell.
+for a late-90s desktop feel. It boots with its own bootloader into a
+windowed desktop with a mouse, a taskbar, terminals and a paint app.
 
 **Try it in your browser:** https://abarber206.github.io/kestrel/
 
-## What's in milestone 1
+## Milestone 2: mouse and windows
+
+- **Mouse drivers**: PS/2 mouse (IRQ 12) for real PCs, plus the VMware
+  absolute pointer protocol (port 0x5658) used by VMware, QEMU and v86, so
+  the cursor follows the host pointer or a finger exactly.
+- **Window manager**: windows with their own surfaces, a compositor that
+  repaints only dirty rectangles, drag by the title bar, click to focus and
+  raise, minimize and close buttons, a taskbar with a button per window,
+  a Start menu (click **Kestrel** or press F1), and desktop icons
+  (double-click to open). Kestrel draws its own cursor.
+- **Terminal windows**: each runs its own shell; open more with `term`,
+  close with `exit`. New commands: `windows`, `term`, `sketch`, `info`.
+- **Sketch**: a small paint program with 12 colors and 3 brush sizes.
+- **About Kestrel**: live memory, display and uptime info.
+
+## Milestone 1: boot and shell
 
 - **Bootloader** (`boot/`): a 512-byte MBR plus a stage 2 loader that reads the
   BIOS memory map, grabs the BIOS font, loads the kernel above 1 MiB, enables
@@ -16,9 +31,9 @@ into a graphical shell.
   PIT timer, PS/2 keyboard, CMOS clock, PC speaker, serial debug log,
   physical page allocator, paging (page 0 unmapped to catch NULL pointers),
   a kernel heap, and a double-buffered framebuffer.
-- **Desktop + shell**: a desktop with a taskbar and clock, a shell window
-  with history (Up/Down), colors, and the commands `help about clear echo mem
-  mmap cpu video date uptime beep color chars history crash reboot shutdown`.
+- **Shell**: history (Up/Down), colors, and the commands `help about clear
+  echo mem mmap cpu video date uptime beep color chars history crash reboot
+  shutdown`.
 - **Crash screen**: any CPU exception shows a full-screen error report.
 
 ## Build
@@ -64,11 +79,11 @@ Needs `gcc` (with 32-bit support), `nasm`, `binutils` and `python3`.
 - `tools/qemu_test.py` boots the image in headless QEMU, types commands and
   takes screenshots.
 - `tools/v86_test.mjs` does the same in v86 under Node.
-- `tools/web_test.py` drives the browser version in headless Chrome.
+- `tools/web_test.py` drives the browser version in headless Chrome, as a
+  touchscreen phone and as a desktop with a mouse.
 
 ## Next milestones
 
-1. Mouse driver and a real window manager (drag, focus, close)
-2. A file system on the disk and a file browser
-3. Multitasking and user-mode programs
-4. Apps: text editor, paint, calculator, a game
+1. A file system on the disk and a file browser
+2. Multitasking and user-mode programs
+3. Apps: text editor, calculator, a game; resizable windows

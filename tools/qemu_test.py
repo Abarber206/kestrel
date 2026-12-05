@@ -3,7 +3,11 @@
 
 usage: qemu_test.py IMAGE OUTDIR step [step ...]
 steps:  wait:SECONDS   shot:NAME   type:TEXT (use \\n for Enter)   key:NAME
+        abs:X,Y (absolute pointer, screen pixels)   down / up / click / dclick (left button)
+        rel:DX,DY (PS/2 relative move)   pdown / pup / pclick (PS/2 button)
+env:    QEMU_MEM (MB), QEMU_MACHINE (e.g. pc,vmport=off), SCREEN (WxH for abs scaling)
 """
+import json
 import os
 import socket
 import subprocess
@@ -29,7 +33,7 @@ class Monitor:
                 break
             except OSError:
                 time.sleep(0.1)
-        self.s.settimeout(0.5)
+        self.s.settimeout(0.05)
         self.drain()
 
     def drain(self):
@@ -43,6 +47,36 @@ class Monitor:
         self.s.sendall((c + "\n").encode())
         time.sleep(0.05)
         self.drain()
+
+
+class QMP:
+    def __init__(self, path):
+        for _ in range(50):
+            try:
+                self.s = socket.socket(socket.AF_UNIX)
+                self.s.connect(path)
+                break
+            except OSError:
+                time.sleep(0.1)
+        self.f = self.s.makefile("rw")
+        self.f.readline()
+        self.cmd("qmp_capabilities")
+
+    def cmd(self, name, **args):
+        msg = {"execute": name}
+        if args:
+            msg["arguments"] = args
+        self.f.write(json.dumps(msg) + "\n")
+        self.f.flush()
+        while True:
+            reply = json.loads(self.f.readline())
+            if "return" in reply or "error" in reply:
+                if "error" in reply:
+                    print("QMP error:", reply["error"])
+                return reply
+
+    def events(self, *evs):
+        self.cmd("input-send-event", events=list(evs))
 
 
 def key_name(ch):
@@ -64,13 +98,20 @@ def main():
     if os.path.exists(sock):
         os.unlink(sock)
     serial = os.path.join(outdir, "serial.log")
+    qsock = "/tmp/kestrel-qmp.sock"
+    if os.path.exists(qsock):
+        os.unlink(qsock)
+    machine = os.environ.get("QEMU_MACHINE")
+    sw, sh = (int(v) for v in os.environ.get("SCREEN", "800x600").split("x"))
     qemu = subprocess.Popen([
         "qemu-system-i386", "-drive", f"file={image},format=raw", "-m", os.environ.get("QEMU_MEM", "128"),
         "-serial", f"file:{serial}", "-display", "none", "-no-reboot",
-        "-monitor", f"unix:{sock},server,nowait",
-    ])
+        "-monitor", f"unix:{sock},server,nowait", "-qmp", f"unix:{qsock},server,nowait",
+    ] + (["-machine", machine] if machine else []))
     try:
         mon = Monitor(sock)
+        qmp = QMP(qsock)
+        btn = lambda down: {"type": "btn", "data": {"down": down, "button": "left"}}
         for step in steps:
             kind, _, arg = step.partition(":")
             if kind == "wait":
@@ -87,6 +128,34 @@ def main():
                     time.sleep(0.03)
             elif kind == "key":
                 mon.cmd(f"sendkey {arg}")
+            elif kind == "abs":
+                x, y = (int(v) for v in arg.split(","))
+                qmp.events({"type": "abs", "data": {"axis": "x", "value": x * 0x7FFF // sw}},
+                           {"type": "abs", "data": {"axis": "y", "value": y * 0x7FFF // sh}})
+                time.sleep(0.15)
+            elif kind in ("down", "up"):
+                qmp.events(btn(kind == "down"))
+                time.sleep(0.15)
+            elif kind == "click":
+                qmp.events(btn(True)); time.sleep(0.12); qmp.events(btn(False)); time.sleep(0.12)
+            elif kind == "dclick":
+                for _ in range(2):
+                    qmp.events(btn(True)); time.sleep(0.06); qmp.events(btn(False)); time.sleep(0.06)
+                time.sleep(0.2)
+            elif kind == "relrep":
+                dx, dy, n = (int(v) for v in arg.split(","))
+                for _ in range(n):
+                    mon.cmd(f"mouse_move {dx} {dy}")
+                time.sleep(0.2)
+            elif kind == "rel":
+                dx, dy = (int(v) for v in arg.split(","))
+                mon.cmd(f"mouse_move {dx} {dy}")
+                time.sleep(0.1)
+            elif kind in ("pdown", "pup"):
+                mon.cmd(f"mouse_button {1 if kind == 'pdown' else 0}")
+                time.sleep(0.1)
+            elif kind == "pclick":
+                mon.cmd("mouse_button 1"); time.sleep(0.1); mon.cmd("mouse_button 0"); time.sleep(0.1)
         print("qemu still running:", qemu.poll() is None)
     finally:
         qemu.kill()

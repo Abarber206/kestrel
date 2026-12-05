@@ -33,13 +33,14 @@ header svg{flex:none}
 </style>
 <header>
   <svg width="39" height="21" viewBox="0 0 13 7" shape-rendering="crispEdges" aria-hidden="true"><path fill="#e07a2e" d="M0 0h1v1H0zM12 0h1v1h-1zM1 1h2v1H1zM10 1h2v1h-2zM2 2h3v1H2zM8 2h3v1H8zM3 3h7v1H3zM4 4h5v1H4zM5 5h3v1H5zM6 6h1v1H6z"/></svg>
-  <h1>Kestrel OS 0.1</h1>
+  <h1>Kestrel OS 0.2</h1>
   <div id="status" class="bevel"><b></b><span>Starting the emulator…</span></div>
 </header>
 
 <style>
 .monitor{padding:10px;margin-bottom:12px}
-.screen{background:#000;aspect-ratio:4/3;position:relative;overflow:hidden;cursor:text}
+.screen{background:#000;aspect-ratio:4/3;position:relative;overflow:hidden;touch-action:none;-webkit-user-select:none;user-select:none;-webkit-touch-callout:none}
+@media (pointer:fine){.screen.live{cursor:none}}
 #screen_container{width:100%;height:100%}
 #screen_container canvas{width:100%!important;height:100%!important;display:block}
 #screen_container>div{color:#ccc;font:14px/14px monospace;white-space:pre;padding:6px}
@@ -80,7 +81,7 @@ button:focus-visible{outline:2px dotted var(--ink);outline-offset:-6px}
     <button class="bevel" type="button" id="restart">Restart</button>
   </div>
 </div>
-<p class="hint">On a computer you can also click the screen and type straight into Kestrel. Try <b>help</b>, <b>mem</b>, <b>chars</b>, <b>color green</b> or <b>crash</b>.
+<p class="hint">Tap or click to use the mouse: double-tap the desktop icons to open apps, drag title bars to move windows, and open the <b>Kestrel</b> menu at the bottom left. On a computer you can also type straight into a focused window. In a terminal try <b>help</b>, <b>windows</b>, <b>sketch</b> or <b>crash</b>.
 Kestrel runs here inside <a href="https://github.com/copy/v86">v86</a> (BSD-2), an x86 PC emulator in WebAssembly, with <a href="https://www.seabios.org">SeaBIOS</a> (LGPLv3).</p>
 
 </div>
@@ -90,6 +91,7 @@ Kestrel runs here inside <a href="https://github.com/copy/v86">v86</a> (BSD-2), 
   const statusEl = document.getElementById("status");
   const setStatus = (text, on) => { statusEl.querySelector("span").textContent = text; statusEl.classList.toggle("on", !!on); };
   const load = document.getElementById("load");
+  const screen = document.getElementById("screen");
 
   const emulator = new V86({
     wasm_path: "v86.wasm",
@@ -100,6 +102,7 @@ Kestrel runs here inside <a href="https://github.com/copy/v86">v86</a> (BSD-2), 
     vga_bios: { url: "vgabios.bin" },
     hda: { url: "kestrel.img", async: false },
     autostart: true,
+    disable_mouse: true,          // the page feeds the pointer itself (works for touch too)
   });
 
   emulator.add_listener("download-progress", (e) => {
@@ -110,7 +113,7 @@ Kestrel runs here inside <a href="https://github.com/copy/v86">v86</a> (BSD-2), 
   let serial = "";
   emulator.add_listener("serial0-output-byte", (b) => {
     serial = (serial + String.fromCharCode(b)).slice(-200);
-    if (serial.includes("boot complete")) { setStatus("Running", true); serial = ""; }
+    if (serial.includes("boot complete")) { setStatus("Running", true); screen.classList.add("live"); serial = ""; }
     if (serial.includes("KESTREL CRASH")) { setStatus("Crashed (press a key to restart)"); serial = ""; }
   });
 
@@ -134,7 +137,40 @@ Kestrel runs here inside <a href="https://github.com/copy/v86">v86</a> (BSD-2), 
   ["keydown", "keyup", "keypress"].forEach((t) => line.addEventListener(t, (e) => e.stopPropagation()));
 
   document.getElementById("restart").addEventListener("click", () => { setStatus("Booting…"); emulator.restart(); });
-  document.getElementById("screen").addEventListener("click", () => { if (document.activeElement) document.activeElement.blur(); });
+
+  // Pointer: send exact positions to the emulated VMware absolute mouse,
+  // which Kestrel's driver reads. Works the same for mouse, pen and touch.
+  const buttons = [false, false, false];          // left, middle, right
+  let pending = null;
+  const place = (e) => {
+    const c = screen.querySelector("canvas");
+    const r = (c && c.offsetWidth ? c : screen).getBoundingClientRect();
+    const x = Math.min(Math.max(e.clientX - r.left, 0), r.width - 1);
+    const y = Math.min(Math.max(e.clientY - r.top, 0), r.height - 1);
+    emulator.bus.send("mouse-absolute", [x, y, r.width, r.height]);
+  };
+  const which = (e) => (e.button === 2 ? 2 : e.button === 1 ? 1 : 0);
+  screen.addEventListener("pointerdown", (e) => {
+    e.preventDefault();
+    if (document.activeElement && document.activeElement !== document.body) document.activeElement.blur();
+    try { screen.setPointerCapture(e.pointerId); } catch (_) {}
+    place(e);
+    buttons[which(e)] = true;
+    emulator.bus.send("mouse-click", buttons.slice());
+  });
+  screen.addEventListener("pointermove", (e) => {
+    if (!pending) requestAnimationFrame(() => { place(pending); pending = null; });
+    pending = e;
+  });
+  const release = (e) => {
+    place(e);
+    buttons[which(e)] = false;
+    if (e.type === "pointercancel") buttons.fill(false);
+    emulator.bus.send("mouse-click", buttons.slice());
+  };
+  screen.addEventListener("pointerup", release);
+  screen.addEventListener("pointercancel", release);
+  screen.addEventListener("contextmenu", (e) => e.preventDefault());
   window.kestrel = emulator;
 }
 </script>

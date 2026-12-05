@@ -7,15 +7,12 @@ uint32_t g_mmap_count;
 
 static void ok(const char *msg)
 {
-    uint32_t fg, bg;
-    console_get_color(&fg, &bg);
-    console_set_color(0x8A939C, bg);
-    kprintf("[ ");
-    console_set_color(0x7FD67F, bg);
-    kprintf("ok");
-    console_set_color(0x8A939C, bg);
-    kprintf(" ] ");
-    console_set_color(fg, bg);
+    term_t *t = g_term_out;
+    uint32_t fg = t->fg;
+    t->fg = 0x8A939C; kprintf("[ ");
+    t->fg = 0x7FD67F; kprintf("ok");
+    t->fg = 0x8A939C; kprintf(" ] ");
+    t->fg = fg;
     kprintf("%s\n", msg);
 }
 
@@ -31,7 +28,7 @@ void kmain(struct bootinfo *bi)
     memcpy(&g_boot, bi, sizeof g_boot);
     g_mmap_count = bi->mmap_count > 64 ? 64 : bi->mmap_count;
     memcpy(g_mmap, (void *)bi->mmap_addr, g_mmap_count * sizeof(struct e820_entry));
-    fb_set_font((const uint8_t *)bi->font_addr);
+    gfx_set_font((const uint8_t *)bi->font_addr);
     klog("boot: drive %x, kernel %u sectors, %u memory map entries\n",
          g_boot.boot_drive, g_boot.kernel_sectors, g_mmap_count);
     klog("boot: video %ux%ux%u mode %x at %x\n", g_boot.fb_width, g_boot.fb_height,
@@ -44,8 +41,14 @@ void kmain(struct bootinfo *bi)
     vmm_init(g_boot.fb_addr, g_boot.fb_pitch * g_boot.fb_height);
     heap_init();
     fb_init(&g_boot);
-    gui_desktop();
+    timer_init(100);
+    keyboard_init();
+    mouse_init();
+    wm_init();
 
+    term_t *t = term_open(false);
+    if (!t)
+        panic("Could not open the first terminal window");
     char msg[96];
     ok("CPU tables ready (GDT, IDT, TSS)");
     ksnprintf(msg, sizeof msg, "Memory: %u MB RAM, %u MB free, paging on",
@@ -53,13 +56,15 @@ void kmain(struct bootinfo *bi)
     ok(msg);
     ksnprintf(msg, sizeof msg, "Display: %ux%u, %u-bit color", g_boot.fb_width, g_boot.fb_height, g_boot.fb_bpp);
     ok(msg);
-
-    timer_init(100);
     ok("Timer running at 100 Hz");
-    keyboard_init();
     ok("Keyboard ready");
-    sti();
+    ksnprintf(msg, sizeof msg, "Mouse: %s", mouse_kind());
+    ok(msg);
+    ok("Window manager running");
+    kprintf("\n");
+    shell_start(t);
 
+    sti();
     klog("boot complete\n");
-    shell_run();
+    wm_run();
 }

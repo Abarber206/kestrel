@@ -64,8 +64,18 @@ static bool nav_key(uint8_t code)
 static void kb_irq(struct regs *r)
 {
     (void)r;
-    uint8_t sc = inb(0x60);
+    uint8_t st = inb(0x64);
+    if (!(st & 1))
+        return;
+    uint8_t b = inb(0x60);
+    if (st & 0x20)
+        mouse_ps2_byte(b);            /* byte from the mouse port */
+    else
+        keyboard_byte(b);
+}
 
+void keyboard_byte(uint8_t sc)
+{
     if (sc == 0xE0) { e0 = true; return; }
     bool release = sc & 0x80;
     uint8_t code = sc & 0x7F;

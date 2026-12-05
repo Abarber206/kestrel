@@ -1,10 +1,9 @@
-/* Kestrel OS - the command shell */
+/* Kestrel OS - the command shell (one per terminal window) */
 #include "kernel.h"
 
 #define LINE_MAX 128
 #define HIST_MAX 16
 
-#define C_TEXT   0xD8D8D8u
 #define C_PROMPT 0x7FD67Fu
 #define C_HEAD   0xF0B060u
 #define C_DIM    0x8A939Cu
@@ -20,82 +19,17 @@ static char history[HIST_MAX][LINE_MAX];
 static int hist_count;
 static volatile uint32_t crash_target = 0;
 
-static void color(uint32_t c)
-{
-    uint32_t fg, bg;
-    console_get_color(&fg, &bg);
-    console_set_color(c, bg);
-}
+static void color(uint32_t c) { if (g_term_out) g_term_out->fg = c; }
+static void text_color(void) { if (g_term_out) g_term_out->fg = g_term_out->text_color; }
 
-static uint32_t text_color = C_TEXT;
-
-static void prompt(void)
+static void prompt(term_t *t)
 {
+    g_term_out = t;
     color(C_PROMPT);
     kprintf("kestrel");
     color(C_DIM);
     kprintf("> ");
-    color(text_color);
-}
-
-static int wait_key(void)
-{
-    for (;;) {
-        int k = keyboard_get();
-        if (k >= 0)
-            return k;
-        console_blink();
-        gui_clock_tick();
-        hlt();
-    }
-}
-
-static void read_line(char *buf, int max)
-{
-    int len = 0, hpos = hist_count;
-    buf[0] = 0;
-    for (;;) {
-        int k = wait_key();
-        if (k == '\n') {
-            buf[len] = 0;
-            console_putc('\n');
-            console_flush();
-            serial_write(buf);
-            serial_write("\n");
-            return;
-        } else if (k == '\b') {
-            if (len > 0) {
-                len--;
-                console_putc('\b');
-                console_flush();
-            }
-        } else if (k == 3) {                       /* Ctrl+C */
-            kprintf("^C\n");
-            buf[0] = 0;
-            return;
-        } else if (k == 12) {                      /* Ctrl+L */
-            buf[len] = 0;
-            console_clear();
-            prompt();
-            kprintf("%s", buf);
-        } else if (k == KEY_UP || k == KEY_DOWN) {
-            if (k == KEY_UP && hpos > 0) hpos--;
-            else if (k == KEY_DOWN && hpos < hist_count) hpos++;
-            else continue;
-            while (len > 0) { console_putc('\b'); len--; }
-            if (hpos < hist_count) {
-                strncpy(buf, history[hpos], (size_t)max - 1);
-                buf[max - 1] = 0;
-                len = (int)strlen(buf);
-                console_write(buf);
-            }
-            console_flush();
-        } else if (k >= 32 && k < 127 && len < max - 1) {
-            buf[len++] = (char)k;
-            console_putc((char)k);
-            console_flush();
-        }
-    }
+    text_color();
 }
 
 static void add_history(const char *line)
@@ -118,7 +52,7 @@ static void add_history(const char *line)
 /* ------------------------------------------------------------------ */
 static void cmd_help(int argc, char **argv);
 
-static void cmd_clear(int argc, char **argv) { console_clear(); }
+static void cmd_clear(int argc, char **argv) { term_clear(g_term_out); }
 
 static void cmd_echo(int argc, char **argv)
 {
@@ -131,13 +65,13 @@ static void cmd_about(int argc, char **argv)
 {
     color(C_HEAD);
     kprintf("%s %s\n", OS_NAME, OS_VERSION);
-    color(text_color);
+    text_color();
     kprintf("A hobby operating system written from scratch: its own bootloader,\n");
-    kprintf("a 32-bit protected-mode kernel with paging and a heap, and drivers\n");
-    kprintf("for the keyboard, timer, clock, speaker and VESA graphics.\n");
+    kprintf("a 32-bit kernel with paging and a heap, drivers for the keyboard,\n");
+    kprintf("mouse, timer, clock, speaker and VESA graphics, and a window manager.\n");
     color(C_DIM);
-    kprintf("Built %s %s.\n", __DATE__, __TIME__);
-    color(text_color);
+    kprintf("Built %s %s. Type 'info' for the About window.\n", __DATE__, __TIME__);
+    text_color();
 }
 
 static void cmd_mem(int argc, char **argv)
@@ -149,7 +83,7 @@ static void cmd_mem(int argc, char **argv)
     uint32_t ks = (uint32_t)__kernel_start, ke = (uint32_t)__kernel_end;
     kprintf("Installed RAM:   %u MB (%u KB)\n", ram / 1024, ram);
     kprintf("Free memory:     %u MB (%u of %u pages free)\n", freep / 256, freep, usable);
-    kprintf("Kernel image:    0x%08X - 0x%08X (%u KB, includes stack and tables)\n", ks, ke, (ke - ks) / 1024);
+    kprintf("Kernel image:    0x%08X - 0x%08X (%u KB)\n", ks, ke, (ke - ks) / 1024);
     kprintf("Kernel heap:     %u KB mapped, %u KB in use, %u KB free\n", hm / 1024, hu / 1024, hf / 1024);
     kprintf("Paging:          on, RAM identity-mapped up to 0x%08X\n", vmm_identity_limit());
 }
@@ -161,8 +95,8 @@ static void cmd_mmap(int argc, char **argv)
     for (uint32_t i = 0; i < g_mmap_count; i++) {
         uint64_t b = g_mmap[i].base, e = b + g_mmap[i].length;
         uint32_t t = g_mmap[i].type;
-        uint32_t kb = (uint32_t)(g_mmap[i].length >> 10);
-        kprintf("  %016llX - %016llX  %-10s %u KB\n", b, e - 1, t <= 5 ? types[t] : "other", kb);
+        kprintf("  %016llX - %016llX  %-10s %u KB\n", b, e - 1, t <= 5 ? types[t] : "other",
+                (uint32_t)(g_mmap[i].length >> 10));
     }
 }
 
@@ -210,7 +144,7 @@ static void cmd_video(int argc, char **argv)
     kprintf("Display:      %u x %u, %u-bit color\n", g_boot.fb_width, g_boot.fb_height, g_boot.fb_bpp);
     kprintf("VESA mode:    0x%03X\n", g_boot.vbe_mode);
     kprintf("Framebuffer:  0x%08X, %u bytes per line\n", g_boot.fb_addr, g_boot.fb_pitch);
-    kprintf("Font:         8x16 from the video BIOS\n");
+    kprintf("Mouse:        %s\n", mouse_kind());
 }
 
 static void cmd_beep(int argc, char **argv)
@@ -236,14 +170,14 @@ static void cmd_color(int argc, char **argv)
             color(cols[i].c);
             kprintf(" %s", cols[i].name);
         }
-        color(text_color);
+        text_color();
         kprintf("\n");
         return;
     }
     for (int i = 0; i < n; i++) {
         if (strcmp(argv[1], cols[i].name) == 0) {
-            text_color = cols[i].c;
-            color(text_color);
+            g_term_out->text_color = cols[i].c;
+            text_color();
             kprintf("Text color is now %s.\n", cols[i].name);
             return;
         }
@@ -256,15 +190,18 @@ static void cmd_chars(int argc, char **argv)
     for (int row = 2; row < 16; row++) {
         color(C_DIM);
         kprintf("  %02X  ", row * 16);
-        color(text_color);
+        text_color();
+        char line[40];
+        int n = 0;
         for (int col = 0; col < 16; col++) {
             int c = row * 16 + col;
-            console_putc(c == 127 ? ' ' : (char)c);
-            console_putc(' ');
+            line[n++] = c == 127 ? ' ' : (char)c;
+            line[n++] = ' ';
         }
-        console_putc('\n');
+        line[n++] = '\n';
+        line[n] = 0;
+        term_write(g_term_out, line);
     }
-    console_flush();
 }
 
 static void cmd_history(int argc, char **argv)
@@ -273,10 +210,34 @@ static void cmd_history(int argc, char **argv)
         kprintf("  %2d  %s\n", i + 1, history[i]);
 }
 
+static void cmd_windows(int argc, char **argv)
+{
+    int n = wm_window_count();
+    kprintf("%d window%s open:\n", n, n == 1 ? "" : "s");
+    for (int i = 0; i < n; i++) {
+        window_t *w = wm_window_at_index(i);
+        kprintf("  %-20s at %d,%d  size %dx%d%s%s\n", w->title, w->x, w->y, w->w, w->h,
+                wm_is_focused(w) ? "  (focused)" : "", w->minimized ? "  (minimized)" : "");
+    }
+}
+
+static void cmd_term(int argc, char **argv)
+{
+    term_t *self = g_term_out;
+    if (!term_open(true))
+        kprintf("No room for another window.\n");
+    g_term_out = self;
+}
+
+static void cmd_sketch(int argc, char **argv) { sketch_open(); }
+static void cmd_aboutwin(int argc, char **argv) { about_open(); }
+static void cmd_exit(int argc, char **argv) { wm_close(g_term_out->win); }
+
 static void cmd_crash(int argc, char **argv)
 {
     kprintf("Writing to address 0 on purpose. Page 0 is never mapped,\n");
     kprintf("so the CPU will raise a page fault...\n");
+    wm_present();
     sleep_ms(600);
     *(volatile uint32_t *)crash_target = 0xDEADBEEF;
 }
@@ -284,6 +245,7 @@ static void cmd_crash(int argc, char **argv)
 static void cmd_reboot(int argc, char **argv)
 {
     kprintf("Restarting...\n");
+    wm_present();
     sleep_ms(400);
     reboot();
 }
@@ -291,38 +253,34 @@ static void cmd_reboot(int argc, char **argv)
 static void cmd_shutdown(int argc, char **argv)
 {
     kprintf("Shutting down...\n");
+    wm_present();
     sleep_ms(500);
-    cli();
-    int W = fb_width(), H = fb_height();
-    fb_fill(0, 0, W, H, 0x000000);
-    const char *a = "Kestrel has shut down.";
-    const char *b = "You can switch off your computer now.";
-    gui_draw_logo(W / 2 - 6, H / 2 - 40, COL_ACCENT);
-    fb_text((W - (int)strlen(a) * 8) / 2, H / 2 - 16, a, 0xF0A050, 0, true);
-    fb_text((W - (int)strlen(b) * 8) / 2, H / 2 + 8, b, 0xF0A050, 0, true);
-    fb_flush_all();
-    serial_write("Kestrel has shut down.\n");
-    halt_forever();
+    shutdown_screen();
 }
 
 static const struct command commands[] = {
-    { "help",     "show this list",                         cmd_help },
-    { "about",    "what Kestrel is",                        cmd_about },
-    { "clear",    "clear the screen (or press Ctrl+L)",     cmd_clear },
-    { "echo",     "print some text",                        cmd_echo },
-    { "mem",      "memory usage",                           cmd_mem },
-    { "mmap",     "the BIOS memory map",                    cmd_mmap },
-    { "cpu",      "processor details",                      cmd_cpu },
-    { "video",    "display mode details",                   cmd_video },
-    { "date",     "today's date and time",                  cmd_date },
-    { "uptime",   "time since boot",                        cmd_uptime },
-    { "beep",     "play a tone: beep [hz] [ms]",            cmd_beep },
-    { "color",    "change the text color",                  cmd_color },
-    { "chars",    "show every character in the font",       cmd_chars },
-    { "history",  "commands you've typed (Up/Down recall)", cmd_history },
+    { "help",     "show this list",                          cmd_help },
+    { "about",    "what Kestrel is",                         cmd_about },
+    { "clear",    "clear the screen (or press Ctrl+L)",      cmd_clear },
+    { "echo",     "print some text",                         cmd_echo },
+    { "mem",      "memory usage",                            cmd_mem },
+    { "mmap",     "the BIOS memory map",                     cmd_mmap },
+    { "cpu",      "processor details",                       cmd_cpu },
+    { "video",    "display and mouse details",               cmd_video },
+    { "date",     "today's date and time",                   cmd_date },
+    { "uptime",   "time since boot",                         cmd_uptime },
+    { "beep",     "play a tone: beep [hz] [ms]",             cmd_beep },
+    { "color",    "change the text color",                   cmd_color },
+    { "chars",    "show every character in the font",        cmd_chars },
+    { "history",  "commands you've typed (Up/Down recall)",  cmd_history },
+    { "windows",  "list open windows",                       cmd_windows },
+    { "term",     "open another terminal",                   cmd_term },
+    { "sketch",   "open the Sketch app",                     cmd_sketch },
+    { "info",     "open the About window",                   cmd_aboutwin },
+    { "exit",     "close this terminal",                     cmd_exit },
     { "crash",    "crash on purpose to see the error screen", cmd_crash },
-    { "reboot",   "restart the computer",                   cmd_reboot },
-    { "shutdown", "stop Kestrel",                           cmd_shutdown },
+    { "reboot",   "restart the computer",                    cmd_reboot },
+    { "shutdown", "stop Kestrel",                            cmd_shutdown },
 };
 #define NCOMMANDS ((int)(sizeof commands / sizeof commands[0]))
 
@@ -332,7 +290,7 @@ static void cmd_help(int argc, char **argv)
     for (int i = 0; i < NCOMMANDS; i++) {
         color(C_HEAD);
         kprintf("  %-10s", commands[i].name);
-        color(text_color);
+        text_color();
         kprintf("%s\n", commands[i].help);
     }
 }
@@ -361,30 +319,78 @@ static void execute(char *line)
     kprintf("Unknown command: %s", argv[0]);
     color(C_DIM);
     kprintf("  (type 'help')\n");
-    color(text_color);
+    text_color();
 }
 
-void shell_run(void)
+/* ------------------------------------------------------------------ */
+/* line editing, driven by key events from the window manager          */
+/* ------------------------------------------------------------------ */
+void shell_start(term_t *t)
 {
-    char line[LINE_MAX], copy[LINE_MAX];
     char vendor[13], brand[49];
     uint32_t feat;
     cpu_identify(vendor, brand, &feat);
-
-    kprintf("\n");
+    g_term_out = t;
     color(C_HEAD);
     kprintf("Welcome to %s %s\n", OS_NAME, OS_VERSION);
     color(C_DIM);
     kprintf("%ux%u display, %u MB RAM, %s\n", g_boot.fb_width, g_boot.fb_height, pmm_ram_kb() / 1024,
             brand[0] ? brand : vendor);
-    color(text_color);
-    kprintf("Type 'help' to see what I can do.\n\n");
+    text_color();
+    kprintf("Type 'help' for commands. Double-click the desktop icons or use\n");
+    kprintf("the Kestrel menu (F1) to open apps.\n\n");
+    t->len = 0;
+    t->hpos = hist_count;
+    prompt(t);
+}
 
-    for (;;) {
-        prompt();
-        read_line(line, LINE_MAX);
-        add_history(line);
-        strcpy(copy, line);
+void shell_key(term_t *t, int k)
+{
+    if (k == '\n') {
+        t->line[t->len] = 0;
+        term_putc(t, '\n');
+        term_flush(t);
+        klog("%s\n", t->line);
+        char copy[LINE_MAX];
+        strcpy(copy, t->line);
+        add_history(t->line);
+        t->len = 0;
+        t->hpos = hist_count;
+        g_term_out = t;
         execute(copy);
+        if (!t->win->closing)
+            prompt(t);
+    } else if (k == '\b') {
+        if (t->len > 0) {
+            t->len--;
+            term_putc(t, '\b');
+            term_flush(t);
+        }
+    } else if (k == 3) {                           /* Ctrl+C */
+        g_term_out = t;
+        kprintf("^C\n");
+        t->len = 0;
+        prompt(t);
+    } else if (k == 12) {                          /* Ctrl+L */
+        t->line[t->len] = 0;
+        term_clear(t);
+        prompt(t);
+        term_write(t, t->line);
+    } else if (k == KEY_UP || k == KEY_DOWN) {
+        if (k == KEY_UP && t->hpos > 0) t->hpos--;
+        else if (k == KEY_DOWN && t->hpos < hist_count) t->hpos++;
+        else return;
+        while (t->len > 0) { term_putc(t, '\b'); t->len--; }
+        if (t->hpos < hist_count) {
+            strncpy(t->line, history[t->hpos], LINE_MAX - 1);
+            t->line[LINE_MAX - 1] = 0;
+            t->len = (int)strlen(t->line);
+            term_write(t, t->line);
+        }
+        term_flush(t);
+    } else if (k >= 32 && k < 127 && t->len < LINE_MAX - 1) {
+        t->line[t->len++] = (char)k;
+        term_putc(t, (char)k);
+        term_flush(t);
     }
 }

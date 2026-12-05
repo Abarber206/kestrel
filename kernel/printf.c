@@ -135,8 +135,8 @@ void kprintf(const char *fmt, ...)
     kvsnprintf(buf, sizeof buf, fmt, ap);
     va_end(ap);
     serial_write(buf);
-    if (console_ready())
-        console_write(buf);
+    if (g_term_out)
+        term_write(g_term_out, buf);
 }
 
 void klog(const char *fmt, ...)
