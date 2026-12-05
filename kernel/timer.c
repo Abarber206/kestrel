@@ -1,0 +1,47 @@
+/* Kestrel OS - PIT timer and PC speaker */
+#include "kernel.h"
+
+#define PIT_FREQ 1193182u
+
+static volatile uint32_t ticks;
+static uint32_t hz = 100;
+
+static void timer_irq(struct regs *r)
+{
+    (void)r;
+    ticks++;
+}
+
+void timer_init(uint32_t freq)
+{
+    hz = freq;
+    uint32_t div = PIT_FREQ / freq;
+    outb(0x43, 0x36);              /* channel 0, lo/hi, mode 3 */
+    outb(0x40, div & 0xFF);
+    outb(0x40, (div >> 8) & 0xFF);
+    irq_install(0, timer_irq);
+    pic_unmask(0);
+}
+
+uint32_t timer_ticks(void) { return ticks; }
+uint32_t timer_hz(void) { return hz; }
+uint32_t timer_ms(void) { return ticks * (1000 / hz); }
+
+void sleep_ms(uint32_t ms)
+{
+    uint32_t end = ticks + (ms * hz + 999) / 1000;
+    while ((int32_t)(ticks - end) < 0)
+        hlt();
+}
+
+void speaker_beep(uint32_t freq, uint32_t ms)
+{
+    if (freq < 20) freq = 20;
+    uint32_t div = PIT_FREQ / freq;
+    outb(0x43, 0xB6);              /* channel 2, square wave */
+    outb(0x42, div & 0xFF);
+    outb(0x42, (div >> 8) & 0xFF);
+    outb(0x61, inb(0x61) | 0x03);  /* speaker on */
+    sleep_ms(ms);
+    outb(0x61, inb(0x61) & 0xFC);  /* speaker off */
+}

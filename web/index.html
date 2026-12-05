@@ -1,0 +1,142 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Kestrel OS</title>
+<link rel="icon" href="data:,">
+<style>
+/* VOICE: a late-90s PC on a desk, playful but tidy
+   IDEA: the page is the computer's case; the emulator screen is its monitor
+   PICTURE: the running OS itself, big, at the top
+   COLOUR and TYPE: Kestrel's teal desktop, warm gray bevels, one orange accent; system UI type
+   LAYOUT: title row, monitor, then a keyboard tray for phones */
+:root{--bg:#123f43;--case:#c6c3be;--hi:#fff;--lo:#86837e;--dk:#2a2826;--ink:#1d1c1a;--accent:#e07a2e}
+*{box-sizing:border-box;min-width:0}
+body{margin:0;background:linear-gradient(#1e6e73,#123f43 70%);color:#f3f1ec;font:16px/1.5 system-ui,-apple-system,"Segoe UI",sans-serif;min-height:100vh}
+@media (prefers-reduced-motion:reduce){*,*::before,*::after{animation:none!important;transition:none!important}}
+.wrap{max-width:860px;margin:0 auto;padding:16px max(3vw,10px) 32px}
+.bevel{background:var(--case);border:2px solid;border-color:var(--hi) var(--dk) var(--dk) var(--hi);box-shadow:inset -1px -1px 0 var(--lo),inset 1px 1px 0 #e4e2de}
+.sunken{border:2px solid;border-color:var(--lo) var(--hi) var(--hi) var(--lo)}
+</style>
+</head>
+<body>
+<div class="wrap">
+
+<style>
+header{display:flex;align-items:center;gap:12px;margin-bottom:12px;flex-wrap:wrap}
+header h1{font-size:clamp(22px,4vw,32px);line-height:1.05;margin:0;letter-spacing:.01em}
+header svg{flex:none}
+#status{margin-left:auto;font-size:14px;color:var(--ink);padding:3px 10px}
+#status b{display:inline-block;width:9px;height:9px;border-radius:50%;background:#d9a441;margin-right:6px;vertical-align:1px}
+#status.on b{background:#4caf50}
+</style>
+<header>
+  <svg width="39" height="21" viewBox="0 0 13 7" shape-rendering="crispEdges" aria-hidden="true"><path fill="#e07a2e" d="M0 0h1v1H0zM12 0h1v1h-1zM1 1h2v1H1zM10 1h2v1h-2zM2 2h3v1H2zM8 2h3v1H8zM3 3h7v1H3zM4 4h5v1H4zM5 5h3v1H5zM6 6h1v1H6z"/></svg>
+  <h1>Kestrel OS 0.1</h1>
+  <div id="status" class="bevel"><b></b><span>Starting the emulator…</span></div>
+</header>
+
+<style>
+.monitor{padding:10px;margin-bottom:12px}
+.screen{background:#000;aspect-ratio:4/3;position:relative;overflow:hidden;cursor:text}
+#screen_container{width:100%;height:100%}
+#screen_container canvas{width:100%!important;height:100%!important;display:block}
+#screen_container>div{color:#ccc;font:14px/14px monospace;white-space:pre;padding:6px}
+#load{position:absolute;inset:0;display:grid;place-items:center;color:#9fb;font:15px monospace;text-align:center;padding:20px}
+</style>
+<div class="monitor bevel">
+  <div class="screen sunken" id="screen">
+    <div id="screen_container"><div></div><canvas></canvas></div>
+    <div id="load">Downloading Kestrel…</div>
+  </div>
+</div>
+
+<style>
+.tray{padding:10px;color:var(--ink)}
+.tray form{display:flex;gap:8px}
+.tray input{flex:1;font:16px/1.2 ui-monospace,Menlo,Consolas,monospace;padding:10px;background:#fff;color:#111;border-radius:0;min-height:44px}
+.tray input:focus{outline:2px solid var(--accent);outline-offset:1px}
+button{font:600 15px system-ui,sans-serif;color:var(--ink);min-height:44px;min-width:44px;padding:0 14px;cursor:pointer}
+button:active{border-color:var(--dk) var(--hi) var(--hi) var(--dk)}
+button:focus-visible{outline:2px dotted var(--ink);outline-offset:-6px}
+.keys{display:flex;flex-wrap:wrap;gap:6px;margin-top:8px}
+.keys .sp{flex:1}
+.hint{font-size:14px;color:#d8e6e4;margin:12px 2px 0}
+.hint a{color:#ffd2ad}
+</style>
+<div class="tray bevel">
+  <form id="cmd" autocomplete="off">
+    <input id="line" class="sunken" placeholder="Type a command, like help" aria-label="Command" autocapitalize="off" autocorrect="off" spellcheck="false" enterkeyhint="send">
+    <button class="bevel" type="submit">Enter</button>
+  </form>
+  <div class="keys">
+    <button class="bevel" type="button" data-k="up" aria-label="Up arrow">&uarr;</button>
+    <button class="bevel" type="button" data-k="down" aria-label="Down arrow">&darr;</button>
+    <button class="bevel" type="button" data-k="bksp" aria-label="Backspace">&#9003;</button>
+    <button class="bevel" type="button" data-k="ctrlc">Ctrl+C</button>
+    <button class="bevel" type="button" data-k="ctrll">Clear</button>
+    <span class="sp"></span>
+    <button class="bevel" type="button" id="restart">Restart</button>
+  </div>
+</div>
+<p class="hint">On a computer you can also click the screen and type straight into Kestrel. Try <b>help</b>, <b>mem</b>, <b>chars</b>, <b>color green</b> or <b>crash</b>.
+Kestrel runs here inside <a href="https://github.com/copy/v86">v86</a> (BSD-2), an x86 PC emulator in WebAssembly, with <a href="https://www.seabios.org">SeaBIOS</a> (LGPLv3).</p>
+
+</div>
+<script src="libv86.js"></script>
+<script>
+{
+  const statusEl = document.getElementById("status");
+  const setStatus = (text, on) => { statusEl.querySelector("span").textContent = text; statusEl.classList.toggle("on", !!on); };
+  const load = document.getElementById("load");
+
+  const emulator = new V86({
+    wasm_path: "v86.wasm",
+    memory_size: 64 * 1024 * 1024,
+    vga_memory_size: 8 * 1024 * 1024,
+    screen_container: document.getElementById("screen_container"),
+    bios: { url: "seabios.bin" },
+    vga_bios: { url: "vgabios.bin" },
+    hda: { url: "kestrel.img", async: false },
+    autostart: true,
+  });
+
+  emulator.add_listener("download-progress", (e) => {
+    if (e.total) load.textContent = `Downloading ${e.file_name || "files"}… ${Math.round(e.loaded / e.total * 100)}%`;
+  });
+  emulator.add_listener("emulator-ready", () => { load.remove(); setStatus("Booting…"); });
+
+  let serial = "";
+  emulator.add_listener("serial0-output-byte", (b) => {
+    serial = (serial + String.fromCharCode(b)).slice(-200);
+    if (serial.includes("boot complete")) { setStatus("Running", true); serial = ""; }
+    if (serial.includes("KESTREL CRASH")) { setStatus("Crashed (press a key to restart)"); serial = ""; }
+  });
+
+  const codes = {
+    up: [0xE0, 0x48, 0xE0, 0xC8],
+    down: [0xE0, 0x50, 0xE0, 0xD0],
+    bksp: [0x0E, 0x8E],
+    ctrlc: [0x1D, 0x2E, 0xAE, 0x9D],
+    ctrll: [0x1D, 0x26, 0xA6, 0x9D],
+  };
+  document.querySelectorAll("[data-k]").forEach((btn) =>
+    btn.addEventListener("click", () => emulator.keyboard_send_scancodes(codes[btn.dataset.k])));
+
+  const line = document.getElementById("line");
+  document.getElementById("cmd").addEventListener("submit", (e) => {
+    e.preventDefault();
+    emulator.keyboard_send_text(line.value.replace(/[^\x20-\x7e]/g, "") + "\n");
+    line.value = "";
+  });
+  // keys typed in the command box belong to the box, not to the emulator
+  ["keydown", "keyup", "keypress"].forEach((t) => line.addEventListener(t, (e) => e.stopPropagation()));
+
+  document.getElementById("restart").addEventListener("click", () => { setStatus("Booting…"); emulator.restart(); });
+  document.getElementById("screen").addEventListener("click", () => { if (document.activeElement) document.activeElement.blur(); });
+  window.kestrel = emulator;
+}
+</script>
+</body>
+</html>

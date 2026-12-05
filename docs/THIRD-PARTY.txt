@@ -1,0 +1,12 @@
+Third-party files in this folder (used only by the browser version):
+
+libv86.js, v86.wasm
+  v86 x86 emulator by Fabian Hemmer and contributors
+  https://github.com/copy/v86  -  BSD 2-Clause license (see V86-LICENSE.txt)
+
+seabios.bin, vgabios.bin
+  SeaBIOS / SeaVGABIOS, as built by the v86 project
+  https://github.com/copy/v86/tree/master/bios
+  Source: https://www.seabios.org  -  GNU LGPL v3
+
+Everything else in this repository is Kestrel OS.
