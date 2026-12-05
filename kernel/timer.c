@@ -36,6 +36,14 @@ uint32_t timer_ms(void) { return ticks * (1000 / hz); }
 
 void sleep_ms(uint32_t ms)
 {
+    uint32_t flags;
+    __asm__ volatile ("pushfl; popl %0" : "=r"(flags));
+    if (!(flags & 0x200)) {
+        /* interrupts are off (early in boot): the timer won't tick, and hlt would
+         * never wake up, so wait by counting I/O bus cycles (about 1 us each) */
+        for (uint32_t i = 0; i < ms * 1000; i++) io_wait();
+        return;
+    }
     uint32_t end = ticks + (ms * hz + 999) / 1000;
     while ((int32_t)(ticks - end) < 0)
         hlt();

@@ -51,6 +51,13 @@ enum {
 #define MISC_RXDV_GATED (1u << 19)
 #define TXCFG_EMPTY (1u << 11)
 
+/* this runs during boot, before interrupts are on, so no sleep_ms: count I/O waits
+ * (each one is a bus cycle of about a microsecond) */
+static void delay_ms(int ms)
+{
+    for (int i = 0; i < ms * 1000; i++) io_wait();
+}
+
 static bool wait_until(bool (*cond)(void), int ms)
 {
     for (int i = 0; i < ms * 10; i++) {
@@ -100,7 +107,7 @@ static void leave_oob_mode(void)
     wait_until(txcfg_empty, 50);
     wait_until(rxtx_empty, 50);
     outb(io + R_CMD, inb(io + R_CMD) & ~0x0C);              /* transmitter and receiver off */
-    sleep_ms(2);
+    delay_ms(2);
     outb(io + R_MCU, inb(io + R_MCU) & ~MCU_NOW_IS_OOB);
     ocp_write(0xE8DE, ocp_read(0xE8DE) & ~(1u << 14));
     wait_until(fifo_ready, 50);
@@ -122,7 +129,7 @@ static void power_on(struct pci_dev *d)
                 uint32_t saved[6], cmd = pci_read(d, 0x04);
                 for (int b = 0; b < 6; b++) saved[b] = pci_read(d, (uint8_t)(0x10 + b * 4));
                 pci_write16(d, (uint8_t)(cap + 4), (uint16_t)(pmcsr & ~3u));
-                sleep_ms(20);
+                delay_ms(20);
                 for (int b = 0; b < 6; b++)
                     if (pci_read(d, (uint8_t)(0x10 + b * 4)) != saved[b]) pci_write(d, (uint8_t)(0x10 + b * 4), saved[b]);
                 pci_write16(d, 0x04, (uint16_t)cmd);
