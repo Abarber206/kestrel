@@ -32,6 +32,7 @@ static void push(int32_t x, int32_t y, uint8_t buttons, bool absolute)
 
 bool mouse_get(struct mouse_event *ev)
 {
+    rng_stir((uint32_t)ev->x * 31u + (uint32_t)ev->y);
     uint32_t f = irq_save();
     bool ok = qhead != qtail;
     if (ok) {
@@ -45,6 +46,7 @@ bool mouse_get(struct mouse_event *ev)
 /* ---------------- PS/2 ---------------- */
 void mouse_ps2_byte(uint8_t b)
 {
+    rng_stir(b);
     if (pidx == 0 && !(b & 0x08))
         return;                       /* not a first byte: resync */
     pkt[pidx++] = b;

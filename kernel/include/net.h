@@ -38,6 +38,7 @@ void net_init(void);
 void net_poll(void);                           /* call often: receives frames, runs timers */
 void net_get_status(struct net_status *s);
 bool net_ready(void);                          /* card found and address configured */
+bool net_is_browser_relay(void);               /* v86's fetch() network in the browser version */
 void net_renew(void);                          /* ask DHCP again */
 
 /* ping: send an echo request; replies arrive through the callback */
@@ -68,8 +69,13 @@ struct http_req {
     uint32_t body_len, expected;   /* expected = Content-Length, or 0 if unknown */
     uint32_t received;             /* raw bytes so far (for progress) */
     uint32_t expected_hdr;         /* size of the headers, once seen */
+    bool secure;                   /* fetched over TLS (https) */
+    bool via_browser;              /* the browser version fetched it for us */
+    char tls_info[48];             /* e.g. "TLS 1.3, AES-128-GCM" */
     /* private */
     int phase, conn, redirects;
+    bool https;
+    struct tls *tls;
     char host[128], path[400];
     uint16_t port;
     uint32_t ip, started;

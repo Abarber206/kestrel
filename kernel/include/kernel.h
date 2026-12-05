@@ -527,6 +527,9 @@ uint32_t fs_generation(void);                 /* bumps whenever the disk changes
 struct rtc_time { int year, month, day, hour, minute, second; };
 void rtc_read(struct rtc_time *t);
 
+/* rng.c */
+void rng_stir(uint32_t x);                     /* add some unpredictability */
+
 /* cpu.c */
 void cpu_identify(char vendor[13], char brand[49], uint32_t *features_edx);
 void fpu_init(void);

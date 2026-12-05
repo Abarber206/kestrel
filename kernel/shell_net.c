@@ -199,6 +199,7 @@ static void wget_job(term_t *t, bool cancel)
         fs_format_size(r->body_len, a, sizeof a);
         if (err) kprintf("wget: couldn't save %s: %s\n", j->path, fs_strerror(err));
         else kprintf("Saved %s (%s, HTTP %d%s%s)\n", j->path, a, r->status, r->content_type[0] ? ", " : "", r->content_type);
+        if (r->secure) kprintf("Secure connection: %s, certificate checked\n", r->tls_info);
     }
     http_free(r);
     finish_job(t);

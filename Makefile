@@ -75,7 +75,7 @@ build/programs/%.elf: build/prog/%.o $(PLIB) programs/user.ld | build/programs
 	    -o $@ build/prog/crt0.o $< build/prog/libc.o build/prog/gfx.o
 	$(OBJCOPY) --strip-all $@
 
-build/kestrel.img: build/mbr.bin build/stage2.bin build/kernel.bin tools/mkimage.py tools/music.py tools/webpages.py $(PELF) $(PSRC)
+build/kestrel.img: build/mbr.bin build/stage2.bin build/kernel.bin tools/mkimage.py tools/music.py tools/webpages.py tools/cacert.pem $(PELF) $(PSRC)
 	python3 tools/mkimage.py build/mbr.bin build/stage2.bin build/kernel.bin $@ $(PELF) $(PSRC) programs/lib/kestrel.h
 
 run: build/kestrel.img

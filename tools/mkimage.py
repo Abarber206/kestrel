@@ -76,6 +76,21 @@ the Source folder.
 """
 
 
+CERTS_README = """Trusted certificates
+====================
+
+Kestrel Web checks that secure (https) sites really are who they say they
+are. A site proves it with a certificate signed by an authority, and these
+files list the authorities Kestrel trusts.
+
+mozilla-roots.pem is Mozilla's list (the one Firefox uses), from the
+"certifi" package, under the Mozilla Public License 2.0.
+
+Any other .pem file you put in this folder is trusted too, which is handy
+for testing your own servers.
+"""
+
+
 def bmp(width, height, pixel):
     """24-bit uncompressed BMP; pixel(x, y) -> (r, g, b) with y=0 at the top."""
     row = (width * 3 + 3) & ~3
@@ -130,7 +145,11 @@ def make_partition(path, extras):
         put("Kestrel at dusk.bmp", sample_picture(), "::/Pictures/")
         for name, data in music.all_sounds().items():
             put(name, data, "::/Music/")
-        subprocess.run(["mmd", "-i", path, "::/System/Web"], check=True, env=env)
+        subprocess.run(["mmd", "-i", path, "::/System/Web", "::/System/Certificates"], check=True, env=env)
+        here = os.path.dirname(os.path.abspath(__file__))
+        roots = open(os.path.join(here, "cacert.pem"), "rb").read()
+        put("mozilla-roots.pem", roots, "::/System/Certificates/")
+        put("README.txt", CERTS_README.replace("\n", "\r\n").encode(), "::/System/Certificates/")
         for name, html in webpages.PAGES.items():
             put(name, html.replace("\n", "\r\n").encode(), "::/System/Web/")
         progs = [f for f in extras if f.endswith(".elf")]

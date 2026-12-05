@@ -444,10 +444,50 @@ static void dns_input(uint32_t from, uint16_t sport, const uint8_t *d, uint32_t 
     dns_cache[i].state = DNS_FAILED;               /* no address in the answer */
 }
 
+/* /System/hosts: "address name [name...]" lines, like /etc/hosts */
+#define NHOSTS 32
+static struct { char name[64]; uint32_t ip; } hosts[NHOSTS];
+static int nhosts = -1;
+
+static void load_hosts(void)
+{
+    nhosts = 0;
+    void *data;
+    uint32_t size;
+    if (!fs_ready() || fs_read("/System/hosts", &data, &size) != 0) return;
+    char *p = data;
+    while (*p && nhosts < NHOSTS) {
+        char *line = p;
+        while (*p && *p != '\n') p++;
+        if (*p) *p++ = 0;
+        char *hash = strchr(line, '#');
+        if (hash) *hash = 0;
+        char *tok[8];
+        int nt = 0;
+        for (char *q = line; *q && nt < 8;) {
+            while (*q == ' ' || *q == '\t' || *q == '\r') *q++ = 0;
+            if (!*q) break;
+            tok[nt++] = q;
+            while (*q && *q != ' ' && *q != '\t' && *q != '\r') q++;
+        }
+        uint32_t a;
+        if (nt < 2 || !str_to_ip(tok[0], &a)) continue;
+        for (int i = 1; i < nt && nhosts < NHOSTS; i++) {
+            strncpy(hosts[nhosts].name, tok[i], sizeof hosts[0].name - 1);
+            hosts[nhosts].ip = a;
+            nhosts++;
+        }
+    }
+    kfree(data);
+}
+
 int dns_lookup(const char *name, uint32_t *ip)
 {
     if (str_to_ip(name, ip)) return 1;
     if (!strcmp(name, "localhost")) { *ip = IP4(127, 0, 0, 1); return 1; }
+    if (nhosts < 0) load_hosts();
+    for (int i = 0; i < nhosts; i++)
+        if (!strcmp(hosts[i].name, name)) { *ip = hosts[i].ip; return 1; }
     for (int i = 0; i < NDNS; i++) {
         if (dns_cache[i].state != DNS_EMPTY && !strcmp(dns_cache[i].name, name)) {
             if (dns_cache[i].state == DNS_FOUND) { *ip = dns_cache[i].ip; return 1; }
@@ -850,6 +890,7 @@ void net_poll(void)
         int len = nic.poll(frame_in, sizeof frame_in);
         if (len <= 0) break;
         rx_count++;
+        rng_stir((uint32_t)len);                       /* packet timing is a little random */
         if (len < 14) continue;
         const struct eth *e = (const struct eth *)frame_in;
         uint16_t type = ntohs(e->type);
@@ -885,6 +926,8 @@ void net_poll(void)
 }
 
 bool net_ready(void) { return have_nic && dhcp_state == D_BOUND && my_ip; }
+
+bool net_is_browser_relay(void) { return net_ready() && my_gw == IP4(192, 168, 86, 1) && nic.max_window; }
 
 void net_get_status(struct net_status *s)
 {

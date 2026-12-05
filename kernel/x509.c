@@ -299,16 +299,33 @@ static bool name_matches(const uint8_t *pat, size_t pl, const char *host)
     return true;
 }
 
+/* "10.0.2.2" -> 4 bytes */
+static bool parse_ipv4(const char *s, uint8_t out[4])
+{
+    for (int i = 0; i < 4; i++) {
+        int v = 0, digits = 0;
+        while (*s >= '0' && *s <= '9') { v = v * 10 + (*s++ - '0'); digits++; }
+        if (!digits || v > 255 || (i < 3 && *s++ != '.')) return false;
+        out[i] = (uint8_t)v;
+    }
+    return *s == 0;
+}
+
 bool x509_matches_host(const struct x509 *c, const char *host)
 {
+    uint8_t ip[4];
+    bool is_ip = parse_ipv4(host, ip);
     if (c->san) {
         const uint8_t *p = c->san, *end = c->san + c->san_len, *v;
         size_t vl;
         uint8_t tag;
-        while (p < end && der(&p, end, &tag, &v, &vl))
-            if (tag == 0x82 && name_matches(v, vl, host)) return true;
+        while (p < end && der(&p, end, &tag, &v, &vl)) {
+            if (!is_ip && tag == 0x82 && name_matches(v, vl, host)) return true;
+            if (is_ip && tag == 0x87 && vl == 4 && !memcmp(v, ip, 4)) return true;
+        }
         return false;
     }
+    if (is_ip) return false;
     size_t cl = 0;
     while (c->cn[cl]) cl++;
     return cl && name_matches((const uint8_t *)c->cn, cl, host);

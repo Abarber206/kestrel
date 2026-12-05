@@ -9,6 +9,7 @@ static uint32_t hz = 100;
 static void timer_irq(struct regs *r)
 {
     ticks++;
+    rng_stir(ticks);
     sound_poll();                  /* keep the sound card fed */
     sched_tick(r);                 /* preempt a running user program */
 }

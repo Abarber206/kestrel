@@ -3,23 +3,66 @@
  * answer, follow redirects, undo "chunked" encoding. Requests move along a
  * step at a time from net_poll(), so nothing waits with the desktop frozen.
  *
- * Kestrel has no TLS yet, so https:// sites only work in the browser version,
- * where the emulator's network fetches pages through the browser itself. */
+ * https:// goes through Kestrel's own TLS (tls.c). In the browser version
+ * the emulator's virtual network can't carry TLS (it fetches pages through
+ * the browser itself), so there https is handed to it as plain http. */
 #include "net.h"
+#include "crypto.h"
+#include "tls.h"
 
 #define MAXREQ 8
 #define MAXBODY (8u << 20)
 static struct http_req *reqs[MAXREQ];
 
-enum { PH_RESOLVE, PH_CONNECT, PH_RECV, PH_END };
+enum { PH_RESOLVE, PH_CONNECT, PH_TLS, PH_RECV, PH_END };
+
+static void drop_connection(struct http_req *r)
+{
+    if (r->tls) { tls_free(r->tls); r->tls = NULL; }
+    if (r->conn >= 0) tcp_close(r->conn);
+    r->conn = -1;
+}
 
 static void fail(struct http_req *r, const char *msg)
 {
     strncpy(r->error, msg, sizeof r->error - 1);
     r->state = HTTP_FAILED;
-    if (r->conn >= 0) tcp_close(r->conn);
-    r->conn = -1;
+    drop_connection(r);
 }
+
+/* the trusted root certificates: every .pem file in /System/Certificates */
+static void load_roots(void)
+{
+    static bool loaded;
+    if (loaded) return;
+    loaded = true;
+    static struct fs_info list[16];
+    int n = fs_list("/System/Certificates", list, 16), total = 0;
+    for (int i = 0; i < n; i++) {
+        const char *dot = strrchr(list[i].name, '.');
+        if (list[i].is_dir || !dot || strcmp(dot, ".pem")) continue;
+        char path[300];
+        ksnprintf(path, sizeof path, "/System/Certificates/%s", list[i].name);
+        void *data;
+        uint32_t size;
+        if (fs_read(path, &data, &size) == 0) {
+            total += certstore_add_pem(data, size);
+            kfree(data);                       /* the store keeps its own copies */
+        }
+    }
+    klog("tls: %d trusted root certificates\n", total);
+}
+
+static int64_t clock_now(void)
+{
+    struct rtc_time tm;
+    rtc_read(&tm);
+    if (tm.year < 2024) return 0;              /* the clock isn't set: skip date checks */
+    return days_from_civil(tm.year, tm.month, tm.day) * 86400 + tm.hour * 3600 + tm.minute * 60 + tm.second;
+}
+
+static int io_send(void *io, const void *d, int n) { return tcp_send(*(int *)io, d, n); }
+static int io_recv(void *io, void *b, int max) { return tcp_recv(*(int *)io, b, max); }
 
 static bool lower_eq(const char *a, const char *b, int n)
 {
@@ -37,14 +80,15 @@ static bool lower_eq(const char *a, const char *b, int n)
 static bool parse_url(struct http_req *r, const char *url)
 {
     const char *p = url;
+    r->https = false;
     if (lower_eq(p, "http://", 7)) p += 7;
-    else if (lower_eq(p, "https://", 8)) p += 8;
+    else if (lower_eq(p, "https://", 8)) { p += 8; r->https = true; }
     else if (strstr(p, "://")) return false;
     int n = 0;
     while (*p && *p != '/' && *p != ':' && *p != '?' && *p != '#' && n < (int)sizeof r->host - 1) r->host[n++] = *p++;
     r->host[n] = 0;
     if (!n) return false;
-    r->port = 80;
+    r->port = r->https ? 443 : 80;
     if (*p == ':') {
         p++;
         int port = 0;
@@ -74,6 +118,8 @@ static void start(struct http_req *r)
     r->raw_len = 0;
     r->received = 0;
     r->expected = 0;
+    r->secure = false;
+    r->tls_info[0] = 0;
     r->started = timer_ms();
 }
 
@@ -97,7 +143,7 @@ void http_free(struct http_req *r)
 {
     if (!r) return;
     for (int i = 0; i < MAXREQ; i++) if (reqs[i] == r) reqs[i] = NULL;
-    if (r->conn >= 0) tcp_close(r->conn);
+    drop_connection(r);
     if (r->raw) kfree(r->raw);
     if (r->body) kfree(r->body);
     kfree(r);
@@ -199,8 +245,11 @@ void url_resolve(const char *base, const char *rel, char *out)
 
 static void finish(struct http_req *r)
 {
-    if (r->conn >= 0) tcp_close(r->conn);
-    r->conn = -1;
+    if (r->tls) {
+        r->secure = true;
+        strncpy(r->tls_info, tls_info(r->tls), sizeof r->tls_info - 1);
+    }
+    drop_connection(r);
     if (!r->raw) { fail(r, "the server sent nothing back"); return; }
     r->raw[r->raw_len] = 0;
     char *hend = strstr((char *)r->raw, "\r\n\r\n");
@@ -252,17 +301,6 @@ static void finish(struct http_req *r)
         char next[512];
         url_resolve(r->url, r->location, next);
         if (++r->redirects > 6) { fail(r, "the site redirected too many times"); return; }
-        bool to_https = lower_eq(next, "https://", 8);
-        if (to_https) {
-            /* "go to the https version": try the same address over plain http once */
-            char plain[512];
-            ksnprintf(plain, sizeof plain, "http://%s", next + 8);
-            if (!strcmp(plain, r->url) || r->redirects > 2) {
-                fail(r, "this site only works over https (secure connections), which Kestrel can't do yet");
-                return;
-            }
-            strcpy(next, plain);
-        }
         strcpy(r->url, next);
         if (!parse_url(r, next)) { fail(r, "the site redirected somewhere odd"); return; }
         start(r);
@@ -291,13 +329,45 @@ static void step(struct http_req *r)
     case PH_CONNECT: {
         int s = tcp_state(r->conn);
         if (s == TCP_CONNECTING) return;
+        if (s != TCP_OPEN && r->https && net_is_browser_relay()) {
+            /* the browser version's network only carries http: it fetches the
+             * page through the browser, which does the https part itself */
+            drop_connection(r);
+            r->https = false;
+            r->via_browser = true;
+            r->port = 80;
+            r->phase = PH_RESOLVE;
+            return;
+        }
         if (s != TCP_OPEN) { fail(r, tcp_error(r->conn)); return; }
+        if (r->https) {
+            load_roots();
+            r->tls = tls_new(r->host, io_send, io_recv, &r->conn, clock_now());
+            if (!r->tls) { fail(r, "not enough memory for a secure connection"); return; }
+            r->phase = PH_TLS;
+            return;
+        }
+        r->phase = PH_TLS;
+    }
+        __attribute__((fallthrough));
+    case PH_TLS: {
+        if (r->tls) {
+            int st = tls_step(r->tls);
+            if (st == TLS_HANDSHAKING) return;
+            if (st != TLS_OPEN) {
+                char m[128];
+                ksnprintf(m, sizeof m, "couldn't connect securely: %s", tls_error(r->tls));
+                fail(r, m);
+                return;
+            }
+        }
         char req[700];
         ksnprintf(req, sizeof req,
                   "GET %s HTTP/1.1\r\nHost: %s\r\nUser-Agent: Mozilla/4.0 (compatible; Kestrel/" OS_VERSION ")\r\n"
                   "Accept: text/html, text/plain, */*\r\nAccept-Encoding: identity\r\nConnection: close\r\n\r\n",
                   r->path, r->host);
-        tcp_send(r->conn, req, (int)strlen(req));
+        if (r->tls) tls_write(r->tls, req, (int)strlen(req));
+        else tcp_send(r->conn, req, (int)strlen(req));
         r->phase = PH_RECV;
         r->started = timer_ms();
         break;
@@ -313,7 +383,7 @@ static void step(struct http_req *r)
                 r->raw = n;
                 r->raw_cap = cap;
             }
-            int got = tcp_recv(r->conn, r->raw + r->raw_len, 4096);
+            int got = r->tls ? tls_read(r->tls, r->raw + r->raw_len, 4096) : tcp_recv(r->conn, r->raw + r->raw_len, 4096);
             if (got > 0) {
                 r->raw_len += (uint32_t)got;
                 r->received = r->raw_len;
@@ -334,7 +404,7 @@ static void step(struct http_req *r)
                 if (r->expected && r->raw_len >= r->expected_hdr + r->expected) { finish(r); return; }
                 continue;
             }
-            if (got < 0 || tcp_state(r->conn) == TCP_ERROR) { finish(r); return; }
+            if (got < 0 || (!r->tls && tcp_state(r->conn) == TCP_ERROR)) { finish(r); return; }
             return;
         }
     }

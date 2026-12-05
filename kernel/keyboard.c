@@ -76,6 +76,7 @@ static void kb_irq(struct regs *r)
 
 void keyboard_byte(uint8_t sc)
 {
+    rng_stir(sc);
     if (sc == 0xE0) { e0 = true; return; }
     bool release = sc & 0x80;
     uint8_t code = sc & 0x7F;
